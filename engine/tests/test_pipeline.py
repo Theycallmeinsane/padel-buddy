@@ -258,3 +258,44 @@ def test_a_fix_renames_a_player_from_a_moment_on_and_taking_it_back_undoes_it(tm
     assert [(r["frame"], r["player"]) for r in read_tracks(run / "tracks.csv")] == [
         (r["frame"], r["player"]) for r in plain
     ]
+
+
+def test_a_broadcast_is_tracked_only_while_the_main_camera_is_on(tmp_path):
+    from padel_engine.broadcast import View
+
+    cam = Camera()
+    gt = paths(12.0, SRC_FPS)
+    video = tmp_path / "match.mp4"
+    make_video(video, cam, gt)
+    calib = Calibration.from_points(
+        {n: tuple(cam.ground([court.KEYPOINTS[n]])[0]) for n in
+         ["far_left_corner", "far_right_corner", "far_service_center", "near_service_left", "near_service_right"]},
+        (W, H),
+    )
+    cfg = EngineConfig.model_validate({"mode": "broadcast"})
+    stride = round(SRC_FPS / cfg.tracking.process_fps)
+    # A replay from 7 s on: whoever it shows is not on the court where the calibration would put them.
+    t = np.arange(0, 12, 0.5)
+    main = t < 7
+    zeros = np.zeros(len(t), int)
+    view = View(times=t, main=main, on_court=zeros, near=zeros, far=zeros)
+
+    summary = run_tracking(video, calib, tmp_path / "run", cfg, tracker=ScriptedTracker(cam, gt, stride, SRC_FPS),
+                           view=view)
+
+    rows = read_tracks(tmp_path / "run" / "tracks.csv")
+    assert rows and max(float(r["time_s"]) for r in rows) < 7.0 + cfg.broadcast.hit_camera_slack_s
+    assert all(p.seen_fraction > 0.85 for p in summary.players)  # of the frames the main camera shows
+    overlay = json.loads((tmp_path / "run" / "overlay.json").read_text())
+    assert overlay["off_camera"] == [[pytest.approx(6.75), pytest.approx(11.75)]]
+
+
+def test_off_spans_of_a_view():
+    from padel_engine.broadcast import View
+
+    t = np.arange(0, 10, 0.5)
+    main = ~((t >= 2) & (t < 4)) & ~(t == 7)
+    zeros = np.zeros(len(t), int)
+    v = View(times=t, main=main, on_court=zeros, near=zeros, far=zeros)
+    assert v.off_spans() == [(1.75, 3.75), (6.75, 7.25)]
+    assert v.off_spans(min_s=1.0) == [(1.75, 3.75)]

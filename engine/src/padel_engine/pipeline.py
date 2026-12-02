@@ -26,7 +26,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import __version__, analytics, files, render
+from . import __version__, analytics, broadcast, files, render
 from .calibration import Calibration
 from .config import EngineConfig
 from .detection import PersonTracker, YoloPersonTracker, detect_batch
@@ -60,8 +60,15 @@ def run_tracking(
     on_chunk: ChunkFn | None = None,
     smooth_cache: analytics.SmoothCache | None = None,
     fixes: list[Fix] | None = None,
+    view: broadcast.View | None = None,
 ) -> TrackingSummary:
     """Track the four players through the video; ``tags`` name them and fix who is who where they land.
+
+    With a broadcast ``view``, only frames from the main camera are tracked:
+    in a replay or a close-up the calibration doesn't fit the picture, so
+    whoever is in it would land at a made-up spot on the court. The players
+    are then simply unseen until the main camera is back, and the overlay
+    lists those stretches so the app doesn't draw court lines over them.
 
     ``fixes`` then override who is who in the stretches they cover (see ``tags.py``).
 
@@ -97,10 +104,18 @@ def run_tracking(
 
     # The detector sees each frame shrunk to its inference size, done ahead in
     # a background thread; shirt colours come from the full-size frame.
+    def on_camera(t: float) -> bool:
+        return view is None or bool(view.main_at(np.array([t]), cfg.broadcast.hit_camera_slack_s)[0])
+
+    # Off the main camera (broadcast replays, close-ups) the frame is grabbed but not tracked.
     frames = prefetch(
-        ((i, t, f, _shrink(f, cfg.detector.image_size)) for i, t, f in iter_frames(video_path, stride)),
+        (
+            (i, t, f, _shrink(f, cfg.detector.image_size))
+            for i, t, f in iter_frames(video_path, stride) if on_camera(t)
+        ),
         cfg.tracking.prefetch_frames,
     )
+    hidden = view.off_spans(min_s=1.0) if view is not None else None
     for batch in batched(frames, cfg.detector.batch):
         for (frame_idx, t, frame, small), found in zip(batch, detect_batch(tracker, [b[3] for b in batch])):
             if analysed == 0:
@@ -141,10 +156,12 @@ def run_tracking(
 
             analysed += 1
             if on_progress and analysed % 25 == 0:
-                on_progress(min(share * analysed / total, 0.99))
+                on_progress(min(share * (frame_idx // stride + 1) / total, 0.99))
         if on_chunk is not None and analysed and t >= due:
             found = label_rows(rows, assigner.segments, tags or [], cfg, fixes)
-            _summarise(out, players_only(rows), analysed, fps, calib, video, cfg, dict(outputs), found, smooth_cache)
+            _summarise(
+                out, players_only(rows), analysed, fps, calib, video, cfg, dict(outputs), found, smooth_cache, hidden
+            )
             on_chunk(t, players_only(rows))
             due = (math.floor(t / cfg.live.every_s) + 1) * cfg.live.every_s
 
@@ -164,7 +181,7 @@ def run_tracking(
         make_browser_friendly(preview_path)
         outputs["preview"] = "preview.mp4"
 
-    summary = _summarise(out, rows, analysed, fps, calib, video, cfg, outputs, found, smooth_cache)
+    summary = _summarise(out, rows, analysed, fps, calib, video, cfg, outputs, found, smooth_cache, hidden)
     if on_progress:
         on_progress(1.0)
     return summary
@@ -195,8 +212,11 @@ def relabel(
     # The preview video has the old numbers burnt in.
     outputs = {k: v for k, v in old.outputs.items() if k != "preview"}
     calib = calibration.scaled_to((old.video.width, old.video.height))
+    view = out / "view.csv"
+    hidden = broadcast.read_view(view).off_spans(min_s=1.0) if view.exists() else None
     return _summarise(
-        out, players_only(rows), old.analysed_frames, old.analysed_fps, calib, old.video, cfg, outputs, found
+        out, players_only(rows), old.analysed_frames, old.analysed_fps, calib, old.video, cfg, outputs, found,
+        hidden=hidden,
     )
 
 
@@ -260,12 +280,13 @@ def read_tracks(path: Path) -> list[dict]:
 def _summarise(
     out: Path, rows: list[dict], analysed: int, fps: float, calib: Calibration, video: VideoMeta,
     cfg: EngineConfig, outputs: dict[str, str], found: Resolved, cache: analytics.SmoothCache | None = None,
+    hidden: list[tuple[float, float]] | None = None,
 ) -> TrackingSummary:
-    """Stats, heatmaps, the overlay and summary.json, from labelled rows."""
+    """Stats, heatmaps, the overlay and summary.json, from labelled rows; ``hidden``: main camera off."""
     players, smoothed = _player_stats(rows, analysed, calib, cfg, out, outputs, cache)
     if cache is not None:
         cache.sweep()
-    _write_overlay(out / "overlay.json", calib, fps, rows, smoothed)
+    _write_overlay(out / "overlay.json", calib, fps, rows, smoothed, hidden)
     outputs["overlay"] = "overlay.json"
     summary = TrackingSummary(
         engine_version=__version__,
@@ -387,7 +408,8 @@ def _write_png(path: Path, image: np.ndarray) -> None:
 
 
 def _write_overlay(
-    path: Path, calib: Calibration, fps: float, rows: list[dict], smoothed: dict[str, analytics.Trajectory]
+    path: Path, calib: Calibration, fps: float, rows: list[dict], smoothed: dict[str, analytics.Trajectory],
+    hidden: list[tuple[float, float]] | None = None,
 ) -> None:
     """What the app draws over the video: court lines, player boxes, positions.
 
@@ -395,6 +417,7 @@ def _write_overlay(
     whatever it plays (the condensed match is 720p). Per player, sample ``i``
     is ``t[i]``, ``box[4i:4i+4]`` (x1, y1, x2, y2) and ``xy[2i:2i+2]``
     (smoothed court metres). Arrays are flat to keep a long match's file small.
+    ``off_camera`` (broadcasts) lists when the main camera is off, so no lines are drawn then.
     """
     players = {}
     for pid, traj in smoothed.items():
@@ -416,6 +439,8 @@ def _write_overlay(
         ],
         "players": players,
     }
+    if hidden is not None:
+        data["off_camera"] = [[round(a, 2), round(b, 2)] for a, b in hidden]
     files.write_text(path, json.dumps(data, separators=(",", ":")))
 
 
@@ -440,7 +465,7 @@ def run_match(
     they say (see ``tags.py``).
     """
     from .ball import run_ball
-    from .clips import run_clips
+    from .clips import listen, run_clips
     from .report import run_report
     from .shots import run_shots
 
@@ -450,17 +475,23 @@ def run_match(
         return _run_live(video_path, Path(out_dir), calibration, cfg, report, tracker, tags, fixes)
     result: dict[str, object] = {}
     tracks = None
+    heard = None
     # Share of the progress bar: tracking, clips, the ball, then shots and the report.
     stages = (0.5, 0.7, 0.92) if calibration is not None else (0.0, 1.0, 1.0)
     if calibration is not None:
+        if cfg.mode == "broadcast":
+            # The picture is watched first, so tracking can leave out the replays and close-ups.
+            heard = listen(video_path, out_dir, cfg, on_progress=lambda p: report(0.1 * p))
+        t0 = 0.1 if heard is not None else 0.0
         result["tracking"] = run_tracking(
-            video_path, calibration, out_dir, cfg, tracker=tracker, on_progress=lambda p: report(stages[0] * p),
-            tags=tags, fixes=fixes,
+            video_path, calibration, out_dir, cfg, tracker=tracker,
+            on_progress=lambda p: report(t0 + (stages[0] - t0) * p),
+            tags=tags, fixes=fixes, view=heard.view if heard is not None else None,
         )
         tracks = Path(out_dir) / "tracks.csv"
     clips = run_clips(
         video_path, out_dir, cfg, tracks_csv=tracks,
-        on_progress=lambda p: report(stages[0] + (stages[1] - stages[0]) * p), tracker=tracker,
+        on_progress=lambda p: report(stages[0] + (stages[1] - stages[0]) * p), tracker=tracker, heard=heard,
     )
     result["clips"] = clips
     if calibration is not None and cfg.ball.enabled and clips.rallies:
@@ -496,12 +527,13 @@ def _run_live(
 
     result: dict[str, object] = {}
     # Broadcast mode's own detector, so the tracker starts tracking afresh.
-    heard = listen(video_path, out, cfg, on_progress=lambda p: report(0.03 * p))
-    report(0.03)
+    first = 0.1 if cfg.mode == "broadcast" else 0.03  # watching a broadcast's picture takes a while
+    heard = listen(video_path, out, cfg, on_progress=lambda p: report(first * p))
+    report(first)
     with LiveRun(video_path, out, calibration, cfg, heard) as live:
         result["tracking"] = run_tracking(
-            video_path, calibration, out, cfg, tracker=tracker, on_progress=lambda p: report(0.03 + 0.77 * p),
-            tags=tags, on_chunk=live.chunk, smooth_cache=live.cache, fixes=fixes,
+            video_path, calibration, out, cfg, tracker=tracker, on_progress=lambda p: report(first + (0.8 - first) * p),
+            tags=tags, on_chunk=live.chunk, smooth_cache=live.cache, fixes=fixes, view=heard.view,
         )
         tracks = out / "tracks.csv"
         ball = live.finish_ball(tracks, on_progress=lambda p: report(0.8 + 0.06 * p))

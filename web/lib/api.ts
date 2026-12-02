@@ -181,6 +181,7 @@ export type Overlay = {
   lines: { name: string; points: [number, number][] }[];
   // Sample i: t[i], box[4i..4i+3] = x1 y1 x2 y2, xy[2i..2i+1] = court metres
   players: Record<string, { team: "A" | "B"; t: number[]; box: number[]; xy: number[] }>;
+  off_camera?: [number, number][]; // broadcasts: replays and close-ups, where the court lines don't fit
 };
 
 export type BallSummary = {

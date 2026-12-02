@@ -74,6 +74,21 @@ class View:
         return self.main[i] & (np.abs(self.times[i] - t) <= tolerance_s)
 
 
+    def off_spans(self, min_s: float = 0.0) -> list[tuple[float, float]]:
+        """Stretches (start, end) when the main camera is off: replays, close-ups, the crowd."""
+        spans: list[tuple[float, float]] = []
+        if not len(self.times):
+            return spans
+        step = float(np.median(np.diff(self.times))) if len(self.times) > 1 else 0.5
+        off = ~self.main
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], off.astype(int), [0]])))
+        for a, b in zip(edges[::2], edges[1::2]):
+            start, end = float(self.times[a]) - step / 2, float(self.times[b - 1]) + step / 2
+            if end - start >= min_s:
+                spans.append((max(0.0, start), end))
+        return spans
+
+
 # -- the main camera ----------------------------------------------------------
 
 
