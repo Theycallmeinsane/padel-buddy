@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { Api, BallTrack, Bounce, Fix, Overlay, PointEnding, Rally, Results, Shot, Tag } from "@/lib/api";
+import { offCamera } from "@/lib/camera";
 import { KIND_LABELS } from "@/lib/shots";
 import { playerAt, toSource } from "@/lib/tags";
 import { lowerBound, nearest, toMatchTime, toVideoTime, type Segment } from "@/lib/timeline";
@@ -497,7 +498,7 @@ function paint(
   ctx.setTransform(dpr * s, 0, 0, dpr * s, (dpr * (w - pw)) / 2, (dpr * (h - ph)) / 2);
   const px = 1 / s; // one screen pixel, in source pixels
 
-  if (overlay && layers.lines) {
+  if (overlay && layers.lines && !offCamera(overlay.off_camera, t)) {
     ctx.lineWidth = 1.5 * px;
     for (const line of overlay.lines) {
       ctx.strokeStyle = line.name === "net" ? "rgba(255,255,255,0.95)" : "rgba(255,255,255,0.65)";
