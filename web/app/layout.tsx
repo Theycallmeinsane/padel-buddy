@@ -3,7 +3,7 @@ import Masthead from "@/components/Masthead";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Padel Buddy",
+  title: "Match Up",
   description: "Upload a padel match; get clips, highlights and player stats.",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg" },

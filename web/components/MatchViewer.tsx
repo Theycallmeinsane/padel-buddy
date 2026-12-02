@@ -431,7 +431,7 @@ export default function MatchViewer({
 
       {fullFailed && (
         <p className="muted small">
-          This browser can&apos;t show the original video (phone recordings are often HEVC). Padel Buddy is
+          This browser can&apos;t show the original video (phone recordings are often HEVC). Match Up is
           making a copy that plays everywhere; reload this page in a few minutes to watch the full match.{" "}
           {condensed
             ? "Points only plays everywhere."
