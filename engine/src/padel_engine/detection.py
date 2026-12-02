@@ -92,6 +92,22 @@ class YoloPersonTracker:
         ]
 
 
+class YoloPersonDetector(YoloPersonTracker):
+    """People in frames that need not follow each other (no short-term tracking): broadcast samples."""
+
+    def update_batch(self, frames: list[np.ndarray]) -> list[list[Detection]]:
+        results = self.model.predict(
+            list(frames),
+            classes=[PERSON_CLASS],
+            conf=self.cfg.confidence,
+            imgsz=self.cfg.image_size,
+            device=self.cfg.device,
+            verbose=False,
+            **self.precision,
+        )
+        return [self._detections(r) for r in results]
+
+
 def _precision(half: bool) -> dict:
     """Half precision in the installed Ultralytics' own words (``quantize`` replaced ``half`` in 8.4)."""
     if not half:

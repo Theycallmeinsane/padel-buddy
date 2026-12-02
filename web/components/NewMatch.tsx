@@ -3,9 +3,16 @@
 import { useRef, useState } from "react";
 import { Api, ApiError } from "@/lib/api";
 import { forgetPending, pendingMatchFor, rememberPending, uploadResumable } from "@/lib/upload";
+import { DEFAULT_MODE, MODE_LABEL, type Mode } from "@/lib/modes";
 import { ProgressBar, formatBytes } from "./common";
 
-export default function NewMatch({ onUploaded }: { onUploaded: (matchId: string) => void }) {
+export default function NewMatch({
+  onUploaded,
+  mode = DEFAULT_MODE,
+}: {
+  onUploaded: (matchId: string) => void;
+  mode?: Mode; // the tab the match goes in, and so the rules that find its points
+}) {
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
   const [sent, setSent] = useState(0);
@@ -38,7 +45,7 @@ export default function NewMatch({ onUploaded }: { onUploaded: (matchId: string)
         }
       }
       if (!matchId) {
-        matchId = (await api.createMatch(title || file.name, file.name, file.size)).id;
+        matchId = (await api.createMatch(title || file.name, file.name, file.size, mode)).id;
         rememberPending(file, matchId);
       }
       await uploadResumable(api, matchId, file, {
@@ -59,6 +66,9 @@ export default function NewMatch({ onUploaded }: { onUploaded: (matchId: string)
   return (
     <section className="card" id="new-match">
       <h2>New match</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Goes in <strong>{MODE_LABEL[mode]}</strong>. You can move it to the other tab later.
+      </p>
       <div className="row" style={{ marginBottom: 12 }}>
         <div className="grow">
           <label htmlFor="video">Match video</label>

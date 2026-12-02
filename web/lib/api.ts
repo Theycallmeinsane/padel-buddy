@@ -1,5 +1,7 @@
 // Typed client for the Padel Buddy API (api/src/padel_api/main.py).
 
+import { DEFAULT_MODE, type Mode } from "./modes";
+
 export type Job = {
   id: string;
   kind?: "analyze" | "relabel"; // relabel: who is who decided again after a tag
@@ -23,6 +25,7 @@ export type Match = {
   video_received: number;
   duration_s: number | null;
   calibrated: boolean;
+  mode?: Mode; // whose rules find the points: a TV broadcast, or your own camera
   camera_height_m?: number | null; // from the calibration: roughly how high the camera is
   error: string | null;
   player_names?: Record<string, string>; // P1..P4 -> name
@@ -153,9 +156,14 @@ export type Rally = {
   clip?: string | null; // this point on its own, e.g. points/point_007.mp4
 };
 
+/** Hitting that broadcast mode did not count as a point, and the rule (B1-B5) that said so. */
+export type LeftOut = { start_s: number; end_s: number; hits: number; rule: string; reason: string };
+
 export type ClipsSummary = {
   hits: number;
   rallies: Rally[];
+  mode?: Mode; // the rules that found these points
+  left_out?: LeftOut[];
   clips: Clip[];
   highlights: string | null;
   highlight_segments: [number, number][];
@@ -416,8 +424,11 @@ export class Api {
   health = () => this.request<{ ok: boolean; version: string }>("/health");
   listMatches = () => this.request<Match[]>("/matches");
   getMatch = (id: string) => this.request<Match>(`/matches/${id}`);
-  createMatch = (title: string, filename: string, size: number) =>
-    this.request<Match>("/matches", { method: "POST", body: JSON.stringify({ title, filename, size }) });
+  createMatch = (title: string, filename: string, size: number, mode: Mode = DEFAULT_MODE) =>
+    this.request<Match>("/matches", { method: "POST", body: JSON.stringify({ title, filename, size, mode }) });
+  // Move a match to the other tab; its points follow the new rules once analysed again.
+  setMode = (id: string, mode: Mode) =>
+    this.request<Match>(`/matches/${id}/mode`, { method: "PUT", body: JSON.stringify({ mode }) });
   deleteMatch = (id: string) => this.request<void>(`/matches/${id}`, { method: "DELETE" });
   uploadStatus = (id: string) => this.request<UploadStatus>(`/matches/${id}/video/status`);
   uploadChunk = (id: string, chunk: Blob, start: number, total: number) =>

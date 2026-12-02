@@ -54,10 +54,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import __version__, jobs
-from .db import Database, Job, Match, new_id, now
+from .db import Database, Job, Match, mode_of, new_id, now
 from .schemas import (
     AnalyzeIn, AutoCalibrationOut, CalibrationIn, CalibrationOut, CheckIn, CheckOut, CutOut, CutsIn, FixIn, FixOut, JobOut, Keypoint, LiveOut, MatchCreate,
-    MatchOut, PersonOut, PlayerNamesIn, PointEditIn, PlayerOut, TagIn, TagOut, UploadStatus,
+    MatchOut, ModeIn, PersonOut, PlayerNamesIn, PointEditIn, PlayerOut, TagIn, TagOut, UploadStatus,
 )
 from .settings import Settings, get_settings
 from .storage import ALLOWED_VIDEO_EXTS, LocalStorage
@@ -131,7 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if ext not in ALLOWED_VIDEO_EXTS:
             raise HTTPException(415, f"Unsupported video type {ext}; use one of {sorted(ALLOWED_VIDEO_EXTS)}")
         _check_size(body.size, settings)
-        match = Match(title=body.title, video_ext=ext, video_size=body.size)
+        match = Match(title=body.title, video_ext=ext, video_size=body.size, mode=body.mode)
         session.add(match)
         session.commit()
         storage.match_dir(match.id).mkdir(parents=True, exist_ok=True)
@@ -362,6 +362,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(422, f"Invalid engine config: {exc}") from exc
         match.point_edits = None  # a new analysis splits the points again, and numbers them afresh
         return _job_out(jobs.enqueue(session, match, config))
+
+    @app.put("/matches/{match_id}/mode", dependencies=auth)
+    def set_mode(body: ModeIn, match: Match = Depends(load_match), session: Session = session_dep) -> MatchOut:
+        """Move a match to the other tab. Its points follow the new rules once it is analysed again."""
+        match = session.merge(match)
+        if jobs.active_job(session, match.id):
+            raise HTTPException(409, "Wait for the analysis to finish or stop it first")
+        match.mode = body.mode
+        session.commit()
+        return match_out(match)
 
     @app.post("/matches/{match_id}/stop", dependencies=auth)
     def stop(match: Match = Depends(load_match), session: Session = session_dep) -> MatchOut:
@@ -772,7 +782,7 @@ def _next_data_alt(path: str) -> str | None:
     return f"{head}/{alt}" if head else alt
 
 
-def import_video(settings: Settings, src: Path, title: str | None = None) -> Match:
+def import_video(settings: Settings, src: Path, title: str | None = None, mode: str = "broadcast") -> Match:
     """Register a video already on this computer as a match, without uploading it.
 
     The file is hard-linked into the data folder when both are on the same
@@ -794,7 +804,7 @@ def import_video(settings: Settings, src: Path, title: str | None = None) -> Mat
     storage = LocalStorage(settings.data_dir)
     with db.sessions() as session:
         size = src.stat().st_size
-        match = Match(title=title or src.stem, video_ext=ext, video_size=size, status="uploading")
+        match = Match(title=title or src.stem, video_ext=ext, video_size=size, status="uploading", mode=mode)
         session.add(match)
         session.commit()
         dest = storage.video_path(match.id, ext)
@@ -939,6 +949,7 @@ def _match_out(match: Match, run: Path | None = None) -> MatchOut:
         id=match.id, title=match.title, created_at=match.created_at, status=match.status,
         video_size=match.video_size, video_received=match.video_received, duration_s=match.duration_s,
         calibrated=match.calibration is not None, camera_height_m=_camera_height(match.calibration),
+        mode=mode_of(match),
         error=match.error, player_names=match.player_names or {},
         tags=[TagOut.model_validate(t) for t in match.tags or []],
         fixes=[FixOut.model_validate(f) for f in match.fixes or []],

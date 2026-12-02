@@ -35,6 +35,10 @@ def main(argv: list[str] | None = None, settings: Settings | None = None) -> Non
     imp.add_argument("video", type=Path)
     imp.add_argument("--title")
     imp.add_argument("--analyze", action="store_true", help="Queue analysis straight away")
+    imp.add_argument(
+        "--mode", choices=("broadcast", "personal"), default="broadcast",
+        help="broadcast: a TV broadcast, only match play counts; personal: your own camera, every rally",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-browser", action="store_true")
@@ -44,13 +48,13 @@ def main(argv: list[str] | None = None, settings: Settings | None = None) -> Non
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     settings = settings or get_settings()
     if args.command == "import":
-        _import(settings, args.video, args.title, args.analyze)
+        _import(settings, args.video, args.title, args.analyze, args.mode)
     else:
         serve(settings, args.host, args.port, browser=not args.no_browser, with_worker=not args.no_worker)
 
 
-def _import(settings: Settings, video: Path, title: str | None, analyze: bool) -> None:
-    match = import_video(settings, video, title)
+def _import(settings: Settings, video: Path, title: str | None, analyze: bool, mode: str = "broadcast") -> None:
+    match = import_video(settings, video, title, mode)
     if match.status != "uploaded":
         raise SystemExit(f"Could not import {video}: {match.error}")
     print(f"Added '{match.title}' ({match.duration_s or 0:.0f} s) as match {match.id}")

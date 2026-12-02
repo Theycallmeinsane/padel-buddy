@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { Api, Results } from "@/lib/api";
+import type { Api, LeftOut, Results } from "@/lib/api";
 import { pointSpan, type PointEdits } from "@/lib/points";
 import { endingLabel } from "@/lib/shots";
 import { formatTime } from "./common";
@@ -33,7 +33,8 @@ export default function Points({
   const [adjusting, setAdjusting] = useState<number | null>(null);
   const rallies = useMemo(() => data.clips?.rallies ?? [], [data.clips]);
   const endings = useMemo(() => new Map((data.shots?.points ?? []).map((p) => [p.rally, p])), [data.shots]);
-  if (!rallies.length) return null;
+  const leftOut = data.clips?.left_out ?? [];
+  if (!rallies.length) return leftOut.length ? <LeftOutCard items={leftOut} onSeek={onSeek} /> : null;
   const clips = rallies.filter((r) => r.clip).length;
   const span = (r: (typeof rallies)[number]) => pointSpan(r, data.clips, edits, durationS);
   const open = adjusting === null ? undefined : rallies.find((r) => r.index === adjusting);
@@ -110,6 +111,59 @@ export default function Points({
           );
         })}
       </ul>
+      {leftOut.length > 0 && <LeftOutList items={leftOut} onSeek={onSeek} />}
+    </section>
+  );
+}
+
+const RULE_NAME: Record<string, string> = {
+  B1: "Main camera",
+  B2: "Four players",
+  B3: "Two a side",
+  B4: "One ball",
+  B5: "Point length",
+};
+
+/** Broadcast mode: hitting that was not counted as a point, each with the rule that left it out. */
+function LeftOutList({ items, onSeek }: { items: LeftOut[]; onSeek?: (t: number) => void }) {
+  const byRule = new Map<string, number>();
+  for (const x of items) byRule.set(x.rule, (byRule.get(x.rule) ?? 0) + 1);
+  return (
+    <details className="left-out" style={{ marginTop: 12 }}>
+      <summary>
+        Left out, not match play: {items.length} stretch{items.length === 1 ? "" : "es"} (
+        {[...byRule].map(([rule, n]) => `${n} ${RULE_NAME[rule] ?? rule}`).join(", ")})
+      </summary>
+      <ul className="points">
+        {items.map((x) => (
+          <li key={`${x.start_s}-${x.rule}`}>
+            {onSeek ? (
+              <button className="play" onClick={() => onSeek(x.start_s - 2)} aria-label={`Play ${formatTime(x.start_s)}`}>
+                ▶
+              </button>
+            ) : (
+              <span />
+            )}
+            <span className="info">
+              <span className="badge" title={RULE_NAME[x.rule]}>{x.rule}</span>
+              <span>{formatTime(x.start_s)}</span>
+              <span className="muted">{Math.round(x.end_s - x.start_s)} s</span>
+              <span className="muted reason">{x.reason}</span>
+            </span>
+            <span />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function LeftOutCard({ items, onSeek }: { items: LeftOut[]; onSeek?: (t: number) => void }) {
+  return (
+    <section className="card">
+      <h2>Every point</h2>
+      <p className="muted">No match play was found: everything heard broke one of the broadcast rules.</p>
+      <LeftOutList items={items} onSeek={onSeek} />
     </section>
   );
 }

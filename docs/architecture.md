@@ -34,6 +34,7 @@ them one by one.
 | `render` | Calibration overlay, annotated preview, top-down court |
 | `pipeline` | `run_tracking(...)`, and `run_match(...)`: tracking then clips, the single entry point; `apply_tags(...)` re-decides who is who in a finished run |
 | `audio` | Streams audio through FFmpeg; ball-hit onsets and loudness |
+| `broadcast` | Broadcast mode: when the main camera is on and how many players stand on court, so warm-ups, practice, replays and close-ups are not counted as points (rules B1-B5 in `BroadcastConfig`) |
 | `events` | Rallies, intense moments, clip windows and the highlight selection |
 | `clips` | `run_clips(...)`: cuts clips, thumbnails and the highlight reel with FFmpeg |
 | `ball` | `run_ball(...)`: ball candidates from motion, flights and bounces during points |

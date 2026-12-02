@@ -218,7 +218,8 @@ def test_real_engine_end_to_end(client, settings, tmp_path):
     from synth_audio import make_video as make_match
 
     data = make_match(tmp_path / "match.mp4", default_script()).read_bytes()
-    m = client.post("/matches", json={"title": "synthetic"}).json()
+    # Personal clipping: the synthetic match has sound but nobody on court for broadcast mode to see.
+    m = client.post("/matches", json={"title": "synthetic", "mode": "personal"}).json()
     upload_in_chunks(client, m["id"], data, chunk=256 * 1024)
     assert client.post(f"/matches/{m['id']}/analyze").status_code == 202
 
@@ -1059,3 +1060,61 @@ def test_names_checked_by_hand_score_the_tracking_without_changing_it(client, se
     gone = out["checks"][-1]["id"]
     assert len(client.delete(f"/matches/{mid}/checks/{gone}").json()["checks"]) == 3
     assert client.delete(f"/matches/{mid}/checks/{gone}").status_code == 404
+
+
+def test_each_match_has_a_tab_and_its_rules_reach_the_engine(client, settings, tmp_path):
+    data = make_video(tmp_path / "v.mp4").read_bytes()
+    tv = client.post("/matches", json={"title": "FIP final"}).json()
+    mine = client.post("/matches", json={"title": "Sunday", "mode": "personal"}).json()
+    assert tv["mode"] == "broadcast" and mine["mode"] == "personal"  # broadcast unless it says otherwise
+    assert client.post("/matches", json={"title": "x", "mode": "tv"}).status_code == 422
+
+    seen = []
+
+    def fake_runner(video, run_dir, calibration, config, on_progress, tags=()):
+        seen.append(config.mode)
+
+    db = Database(settings.db_url)
+    storage = LocalStorage(settings.data_dir)
+    for m in (tv, mine):
+        client.put(f"/matches/{m['id']}/video", content=data)
+        client.post(f"/matches/{m['id']}/analyze")
+        assert worker.run_once(db, storage, "test", fake_runner) is True
+    assert seen == ["broadcast", "personal"]
+
+    # Moving a match to the other tab: its next analysis uses that tab's rules.
+    moved = client.put(f"/matches/{mine['id']}/mode", json={"mode": "broadcast"}).json()
+    assert moved["mode"] == "broadcast"
+    client.post(f"/matches/{mine['id']}/analyze")
+    assert client.put(f"/matches/{mine['id']}/mode", json={"mode": "personal"}).status_code == 409  # queued
+    worker.run_once(db, storage, "test", fake_runner)
+    assert seen[-1] == "broadcast"
+    # A job's own config still wins.
+    client.post(f"/matches/{mine['id']}/analyze", json={"config": {"mode": "personal"}})
+    worker.run_once(db, storage, "test", fake_runner)
+    assert seen[-1] == "personal"
+
+
+def test_matches_from_before_tabs_are_personal_clipping(settings):
+    from sqlalchemy import text
+
+    settings.data_dir.mkdir(parents=True)
+    db = Database(settings.db_url)
+    db.create_all()
+    with db.engine.begin() as conn:
+        conn.execute(text("ALTER TABLE matches DROP COLUMN mode"))
+        conn.execute(text(
+            "INSERT INTO matches (id, title, created_at, status, video_ext, video_received) "
+            "VALUES ('old', 'IMG_0257', '2026-10-18 12:56:41', 'done', '.mov', 0)"
+        ))
+    (m,) = TestClient(create_app(settings)).get("/matches").json()
+    assert m["mode"] == "personal"
+
+
+def test_import_command_takes_a_mode(settings, tmp_path, capsys):
+    from padel_api import local
+
+    local.main(["import", str(make_video(tmp_path / "a.mp4"))], settings)
+    local.main(["import", str(make_video(tmp_path / "b.mp4")), "--mode", "personal"], settings)
+    modes = {m["title"]: m["mode"] for m in TestClient(create_app(settings)).get("/matches").json()}
+    assert modes == {"a": "broadcast", "b": "personal"}

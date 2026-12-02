@@ -460,7 +460,7 @@ def run_match(
         tracks = Path(out_dir) / "tracks.csv"
     clips = run_clips(
         video_path, out_dir, cfg, tracks_csv=tracks,
-        on_progress=lambda p: report(stages[0] + (stages[1] - stages[0]) * p),
+        on_progress=lambda p: report(stages[0] + (stages[1] - stages[0]) * p), tracker=tracker,
     )
     result["clips"] = clips
     if calibration is not None and cfg.ball.enabled and clips.rallies:
@@ -495,7 +495,8 @@ def _run_live(
     from .shots import run_shots
 
     result: dict[str, object] = {}
-    heard = listen(video_path, out, cfg)
+    # Broadcast mode's own detector, so the tracker starts tracking afresh.
+    heard = listen(video_path, out, cfg, on_progress=lambda p: report(0.03 * p))
     report(0.03)
     with LiveRun(video_path, out, calibration, cfg, heard) as live:
         result["tracking"] = run_tracking(

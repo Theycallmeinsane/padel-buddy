@@ -23,9 +23,9 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import __version__, audio, events, files
+from . import __version__, audio, broadcast, events, files
 from .config import EngineConfig
-from .schemas import ClipInfo, ClipsSummary, MomentInfo, RallyInfo, VideoMeta
+from .schemas import ClipInfo, ClipsSummary, LeftOutInfo, MomentInfo, RallyInfo, VideoMeta
 from .video import VideoInfo, h264_args, probe
 
 log = logging.getLogger(__name__)
@@ -35,25 +35,50 @@ ProgressFn = Callable[[float], None]
 
 @dataclass
 class Heard:
-    """What the sound says about a match: every hit, and the loudness behind the rallies."""
+    """What the sound says about a match: every hit, and the loudness behind the rallies.
+
+    In broadcast mode, also what the picture says: when the main camera is on and who is on court.
+    """
 
     info: VideoInfo
     duration: float
     feat: audio.AudioFeatures
     hits: audio.Hits
+    view: broadcast.View | None = None
+
+    def rallies(
+        self, cfg: EngineConfig, activity=None
+    ) -> tuple[list[events.Rally], events.Timeline]:
+        """The points, by the rules of the match's mode."""
+        return events.find_rallies(self.hits, self.feat, cfg.clips, activity, self.view, cfg.broadcast)
 
 
-def listen(video_path: str | Path, out_dir: str | Path, config: EngineConfig | None = None) -> Heard:
-    """Find every hit in the sound and write hits.csv; the rallies follow from these alone."""
+def listen(
+    video_path: str | Path, out_dir: str | Path, config: EngineConfig | None = None, tracker=None,
+    on_progress: ProgressFn | None = None,
+) -> Heard:
+    """Find every hit in the sound and write hits.csv; in personal mode the rallies follow from these alone.
+
+    In broadcast mode the picture is watched too (``broadcast.watch``, written
+    to view.csv), so the rallies only count match play. ``tracker`` is the
+    person detector for that.
+    """
     cfg = config or EngineConfig()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    report = on_progress or (lambda p: None)
     info = probe(video_path)
     feat = audio.features(audio.iter_audio(video_path), cfg.audio)
     duration = max(info.duration_s, float(feat.times[-1]) if len(feat.times) else 0.0)
     hits = audio.detect_hits(feat, cfg.audio)
     _write_hits(out / "hits.csv", hits)
-    return Heard(info, duration, feat, hits)
+    view = None
+    if cfg.mode == "broadcast":
+        report(0.1)
+        view = broadcast.watch(video_path, cfg.broadcast, cfg.detector, tracker, lambda p: report(0.1 + 0.9 * p))
+        broadcast.write_view(out / "view.csv", view)
+    report(1.0)
+    return Heard(info, duration, feat, hits, view)
 
 
 def point_parts(rallies: list[events.Rally], duration: float, cfg: EngineConfig) -> list[tuple[events.Window, str]]:
@@ -76,7 +101,7 @@ def write_points(
 ) -> ClipsSummary:
     """clips.json with the points alone, before tracking has ranked them; ``made`` are point clips already cut."""
     cfg = config or EngineConfig()
-    rallies, timeline = events.find_rallies(heard.hits, heard.feat, cfg.clips)
+    rallies, timeline = heard.rallies(cfg)
     clip_of = {r: f for s, f in point_parts(rallies, heard.duration, cfg) if f in made for r in s.rallies}
     summary = ClipsSummary(
         engine_version=__version__,
@@ -84,11 +109,16 @@ def write_points(
         hits=len(heard.hits.times),
         play_level_db=round(timeline.play_level_db, 1),
         rallies=_rally_infos(rallies, clip_of),
+        mode=cfg.mode,
+        left_out=_left_out(timeline),
         moments=[],
         clips=[],
         highlights=None,
         highlight_segments=[],
-        outputs={"hits": "hits.csv", "clips": "clips.json", **({"points": "points"} if clip_of else {})},
+        outputs={
+            "hits": "hits.csv", "clips": "clips.json", **({"points": "points"} if clip_of else {}),
+            **({"view": "view.csv"} if heard.view is not None else {}),
+        },
     )
     files.write_text(Path(out_dir) / "clips.json", summary.model_dump_json(indent=2))
     return summary
@@ -102,18 +132,19 @@ def run_clips(
     on_progress: ProgressFn | None = None,
     heard: Heard | None = None,
     made: Collection[str] = (),
+    tracker=None,
 ) -> ClipsSummary:
     """Points, clips and reels. ``heard`` saves listening again; point clips named in ``made`` are already cut."""
     cfg = config or EngineConfig()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     report = on_progress or (lambda p: None)
-    heard = heard or listen(video_path, out, cfg)
-    duration, feat, hits = heard.duration, heard.feat, heard.hits
+    heard = heard or listen(video_path, out, cfg, tracker, lambda p: report(0.3 * p))
+    duration, hits = heard.duration, heard.hits
     report(0.3)
 
     activity = events.activity_from_tracks(tracks_csv) if tracks_csv else None
-    rallies, timeline = events.find_rallies(hits, feat, cfg.clips, activity)
+    rallies, timeline = heard.rallies(cfg, activity)
     moments = events.find_moments(timeline, rallies, cfg.clips)
     if cfg.clips.clip_mode == "points":
         windows = events.point_windows(rallies, duration, cfg.clips)
@@ -142,6 +173,8 @@ def run_clips(
         report(0.3 + 0.3 * i / max(1, len(windows)))
 
     outputs = {"hits": "hits.csv", "clips": "clips.json"}
+    if heard.view is not None:
+        outputs["view"] = "view.csv"
     highlights = None
     if segments:
         highlights = "highlights.mp4"
@@ -181,6 +214,8 @@ def run_clips(
         hits=len(hits.times),
         play_level_db=round(timeline.play_level_db, 1),
         rallies=_rally_infos(rallies, clip_of),
+        mode=cfg.mode,
+        left_out=_left_out(timeline),
         moments=[
             MomentInfo(time_s=round(m.time, 2), excess_db=round(m.excess_db, 1), rally=m.rally, score=round(m.score, 2))
             for m in moments
@@ -217,6 +252,13 @@ def _rally_infos(rallies: list[events.Rally], clip_of: dict[int, str]) -> list[R
             score=round(r.score, 3), clip=clip_of.get(r.index),
         )
         for r in rallies
+    ]
+
+
+def _left_out(timeline: events.Timeline) -> list[LeftOutInfo]:
+    return [
+        LeftOutInfo(start_s=round(x.start, 2), end_s=round(x.end, 2), hits=x.hits, rule=x.rule, reason=x.reason)
+        for x in timeline.left_out
     ]
 
 

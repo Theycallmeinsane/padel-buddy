@@ -27,7 +27,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from . import analytics, events, files
+from . import analytics, files
 from .ball import BallRun, Flight, player_boxes
 from .calibration import Calibration
 from .clips import Heard, cut_part, point_parts, write_points
@@ -44,7 +44,7 @@ class LiveRun:
 
     def __init__(self, video_path: str | Path, out_dir: str | Path, calibration: Calibration, cfg: EngineConfig, heard: Heard):
         self.video, self.out, self.cfg, self.heard = video_path, Path(out_dir), cfg, heard
-        self.rallies, _ = events.find_rallies(heard.hits, heard.feat, cfg.clips)
+        self.rallies, _ = heard.rallies(cfg)
         self.cache = analytics.SmoothCache()
         self.covered_s = 0.0
         # Numbers only while live: the coach's summary is asked for once, at the end.
