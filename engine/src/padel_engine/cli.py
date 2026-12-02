@@ -124,11 +124,16 @@ def clips(
     post: Optional[float] = typer.Option(None, help="moments mode: seconds after each moment (default 30)."),
     condensed: Optional[bool] = typer.Option(None, help="Also write the condensed match (default on)."),
     config: Optional[Path] = typer.Option(None, exists=True, help="JSON file with EngineConfig overrides."),
+    broadcast: bool = typer.Option(
+        False, "--broadcast", help="A TV broadcast: only match play counts; warm-ups, practice and replays are left out."
+    ),
 ) -> None:
     """Find the points from the sound; cut clips, a highlight reel and a condensed match."""
     from .clips import run_clips
 
     cfg = _load_config(config)
+    if broadcast:
+        cfg.mode = "broadcast"
     if mode is not None:
         cfg.clips = type(cfg.clips).model_validate(cfg.clips.model_dump() | {"clip_mode": mode})
     if condensed is not None:
@@ -197,11 +202,16 @@ def analyze(
     out: Path = typer.Option(Path("runs/latest"), help="Run folder for all outputs."),
     device: Optional[str] = typer.Option(None, help="cpu, cuda:0, mps"),
     config: Optional[Path] = typer.Option(None, exists=True, help="JSON file with EngineConfig overrides."),
+    broadcast: bool = typer.Option(
+        False, "--broadcast", help="A TV broadcast: only match play counts; warm-ups, practice and replays are left out."
+    ),
 ) -> None:
     """Tracking (if calibrated), then clips and highlights, into one run folder."""
     from .pipeline import run_match
 
     cfg = _load_config(config)
+    if broadcast:
+        cfg.mode = "broadcast"
     if device is not None:
         cfg.detector.device = device
     calib = Calibration.load(calibration) if calibration else None
@@ -278,6 +288,10 @@ def _print_clips(summary, out: Path) -> None:
     typer.echo(
         f"\n{summary.hits} hits, {len(summary.rallies)} rallies -> {len(summary.clips)} clips in {out}/clips/"
     )
+    if summary.left_out:
+        typer.echo(f"Left out as not match play ({summary.mode} rules):")
+        for x in summary.left_out:
+            typer.echo(f"  {_mmss(x.start_s)}-{_mmss(x.end_s)}  {x.rule}  {x.reason}")
     for c in summary.clips:
         typer.echo(f"  {c.file}  {_mmss(c.start_s)}-{_mmss(c.end_s)}  ({c.end_s - c.start_s:.0f} s)")
     if summary.highlights:

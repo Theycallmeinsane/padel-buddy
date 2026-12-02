@@ -401,3 +401,14 @@ h3 { font-size: 1.15rem; margin: 20px 0 8px; color: var(--accent-strong); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 #new-match, #matches { scroll-margin-top: 130px; }
 html { scroll-behavior: smooth; }
+
+/* Broadcast / Personal clipping: one tab each, with its own rules */
+.mode-tabs { display: flex; gap: 6px; margin: 4px 0 12px; flex-wrap: wrap; }
+.mode-tabs button { display: inline-flex; align-items: center; gap: 8px; }
+.mode-tabs button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.mode-tabs .count { font-size: 0.8em; opacity: 0.8; }
+.mode-rules .rules { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 6px; }
+.mode-rules .rules .badge, .left-out .badge { margin-right: 2px; }
+.left-out .points .info { grid-template-columns: 3em 4em 3.5em minmax(0, 1fr); }
+.left-out .points .info > span.reason { white-space: normal; }
+.left-out .points .info .badge { justify-self: start; }

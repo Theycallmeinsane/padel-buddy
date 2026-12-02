@@ -16,6 +16,15 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 
+MODES = ("broadcast", "personal")
+DEFAULT_MODE = "broadcast"  # what a new match is, unless it says otherwise
+
+
+def mode_of(match: Match) -> str:
+    """A match's mode; matches made before modes existed are personal clipping."""
+    return match.mode or "personal"
+
+
 def now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -53,6 +62,10 @@ class Match(Base):
     point_edits: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Names checked by hand to score the tracking, never fed to it: [{"id", "time_s", "x", "y", "name"}, ...]
     checks: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Whose rules find the points: "broadcast" (a TV broadcast: only match play counts, see engine
+    # BroadcastConfig) or "personal" (your own camera: every rally the sound finds). Matches from before
+    # modes existed have none, and are personal.
+    mode: Mapped[str | None] = mapped_column(String(12), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     jobs: Mapped[list[Job]] = relationship(

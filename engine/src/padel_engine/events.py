@@ -20,13 +20,17 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from scipy.ndimage import maximum_filter1d
 from scipy.stats import rankdata
 
 from .audio import HOP_S, AudioFeatures, Hits
-from .config import ClipsConfig
+from .config import BroadcastConfig, ClipsConfig
+
+if TYPE_CHECKING:
+    from .broadcast import View
 
 
 @dataclass
@@ -53,12 +57,24 @@ class Moment:
 
 
 @dataclass
+class LeftOut:
+    """A stretch of hitting that is not a point, and the rule that said so (broadcast mode)."""
+
+    start: float
+    end: float
+    hits: int
+    rule: str  # B1 ... B5, see config.BroadcastConfig
+    reason: str
+
+
+@dataclass
 class Timeline:
     """Loudness relative to the match's typical shot level."""
 
     times: np.ndarray
     excess_db: np.ndarray
     play_level_db: float
+    left_out: list[LeftOut] = field(default_factory=list)  # broadcast mode: hitting that is not match play
 
 
 @dataclass
@@ -83,6 +99,8 @@ def find_rallies(
     feat: AudioFeatures,
     cfg: ClipsConfig,
     activity: tuple[np.ndarray, np.ndarray] | None = None,
+    view: View | None = None,
+    rules: BroadcastConfig | None = None,
 ) -> tuple[list[Rally], Timeline]:
     """Group hits separated by less than ``rally_max_gap_s`` into rallies.
 
@@ -90,20 +108,40 @@ def find_rallies(
     median loudness of the shots inside rallies. Measuring against the
     match's own shots makes "intense" mean the same thing in a quiet
     practice and in a noisy club.
+
+    With a broadcast ``view`` (broadcast mode), only match play counts: the
+    broadcast ``rules`` leave out warm-ups, practice, replays and the like,
+    and the timeline lists what they left out and why.
     """
     t = np.sort(hits.times)
-    groups = np.split(t, np.flatnonzero(np.diff(t) > cfg.rally_max_gap_s) + 1) if len(t) else []
-    groups = [
-        g for g in groups
-        if len(g) >= cfg.rally_min_hits and g[-1] - g[0] >= cfg.rally_min_duration_s
-    ]
+    left_out: list[LeftOut] = []
+    if view is not None:
+        rules = rules or BroadcastConfig()
+        on_main = view.main_at(t, rules.hit_camera_slack_s)
+        left_out += [
+            LeftOut(float(g[0]), float(g[-1]), len(g), "B1", "Main camera off: replay, close-up or crowd")
+            for g in _groups(t[~on_main], cfg) if _long_enough(g, cfg)
+        ]
+        t = t[on_main]
+    groups = [g for g in _groups(t, cfg) if _long_enough(g, cfg)]
+    if view is not None:
+        kept = []
+        for g in groups:
+            broken = broadcast_rule_broken(g, view, rules)
+            if broken is None:
+                kept.append(g)
+            else:
+                left_out.append(LeftOut(float(g[0]), float(g[-1]), len(g), *broken))
+        groups = kept
 
     shot_levels = [_max_in(feat.times, feat.loudness_db, h - 0.03, h + 0.06) for g in groups for h in g]
     if shot_levels:
         play_level = float(np.median(shot_levels))
     else:
         play_level = float(np.median(feat.loudness_db)) if len(feat.loudness_db) else 0.0
-    timeline = Timeline(feat.times, feat.loudness_db - play_level, play_level)
+    timeline = Timeline(
+        feat.times, feat.loudness_db - play_level, play_level, sorted(left_out, key=lambda x: x.start)
+    )
 
     rallies: list[Rally] = []
     for g in groups:
@@ -120,6 +158,46 @@ def find_rallies(
         )
     _score_rallies(rallies)
     return rallies, timeline
+
+
+def _groups(t: np.ndarray, cfg: ClipsConfig) -> list[np.ndarray]:
+    return np.split(t, np.flatnonzero(np.diff(t) > cfg.rally_max_gap_s) + 1) if len(t) else []
+
+
+def _long_enough(g: np.ndarray, cfg: ClipsConfig) -> bool:
+    return len(g) >= cfg.rally_min_hits and g[-1] - g[0] >= cfg.rally_min_duration_s
+
+
+def broadcast_rule_broken(hits: np.ndarray, view: View, rules: BroadcastConfig) -> tuple[str, str] | None:
+    """The first broadcast rule (B1 to B5, see ``BroadcastConfig``) these hits break, or None for a point.
+
+    B2 and B3 look only at the frames where the main camera is on: the
+    other shots say nothing about who is on court.
+    """
+    start, end = float(hits[0]), float(hits[-1])
+    span = view.span(start, end)
+    main = view.main[span]
+    if len(main) and main.mean() < rules.min_main_share:
+        return "B1", f"Main camera on for only {main.mean():.0%} of it: replay, close-up or crowd"
+    if main.any():
+        players = view.on_court[span][main]
+        four = float(np.mean(players >= rules.players))
+        if four < rules.min_players_share:
+            seen = int(np.median(players))
+            return "B2", (
+                f"All {rules.players} players on court in only {four:.0%} of it (usually {seen}): warm-up or practice"
+            )
+        half = rules.players // 2
+        sides = float(np.mean((view.near[span][main] >= half) & (view.far[span][main] >= half)))
+        if sides < rules.min_players_share:
+            return "B3", f"{half} a side in only {sides:.0%} of it: players changing ends or collecting balls"
+    duration = max(end - start, 1e-6)
+    rate = len(hits) / duration
+    if rate > rules.max_hits_per_s:
+        return "B4", f"{rate:.1f} hits a second: more than one ball, a warm-up or a montage"
+    if duration > rules.max_point_s:
+        return "B5", f"{duration:.0f} s of hitting without a pause: a warm-up, not a point"
+    return None
 
 
 def _score_rallies(rallies: list[Rally]) -> None:

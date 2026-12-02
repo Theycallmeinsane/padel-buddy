@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field
 
@@ -21,6 +21,11 @@ class MatchCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     filename: str = Field("video.mp4", description="Original file name; its extension is kept.")
     size: int | None = Field(None, gt=0, description="Total upload size in bytes, if known up front.")
+    mode: Literal["broadcast", "personal"] = Field(
+        "broadcast",
+        description="'broadcast': a TV broadcast, where only match play counts (warm-ups, replays and close-ups are "
+        "left out); 'personal': your own camera, every rally the sound finds.",
+    )
 
 
 class JobOut(BaseModel):
@@ -138,6 +143,7 @@ class MatchOut(BaseModel):
     video_received: int
     duration_s: float | None
     calibrated: bool
+    mode: str = "personal"  # "broadcast" or "personal": whose rules find the points
     camera_height_m: float | None = None  # from the calibration: roughly how high the camera is
     error: str | None
     player_names: dict[str, str] = {}
@@ -176,6 +182,10 @@ class AutoCalibrationOut(BaseModel):
     far_error_m: float  # roughly what that spread means in depth at the far service line
     camera_height_m: float
     frames_used: int
+
+
+class ModeIn(BaseModel):
+    mode: Literal["broadcast", "personal"]
 
 
 class AnalyzeIn(BaseModel):

@@ -154,6 +154,59 @@ class AnalyticsConfig(BaseModel):
     heatmap_cell_m: float = Field(0.25, gt=0)
 
 
+class BroadcastConfig(BaseModel):
+    """Broadcast mode's rules: what counts as match play in a TV broadcast (see ``broadcast.py``).
+
+    Each rule has an id that the app shows beside every stretch it left out:
+
+    - B1 main camera: only hits heard while the main wide camera is on
+      count, and a point needs it on for ``min_main_share`` of its length.
+      Replays, slow motion, close-ups, the crowd and graphics are not play.
+    - B2 four players: all ``players`` must stand on the court floor in at
+      least ``min_players_share`` (half) of the point's main-camera frames. A
+      warm-up or practice with fewer players, and players walking on, off
+      or to their chairs, are not play.
+    - B3 two a side: in that same share of frames, at least two players on
+      each side of the net (a doubles point), not three on one side
+      collecting balls.
+    - B4 one ball: at most ``max_hits_per_s`` hits a second over the point.
+      A warm-up with several balls, or a replay montage, is far busier
+      than one ball going back and forth.
+    - B5 a point's length: at most ``max_point_s`` seconds. A longer run of
+      hitting without a pause is a warm-up or a knock-up, not a point.
+
+    The existing ``clips.rally_min_hits`` and ``rally_min_duration_s`` still
+    apply first.
+    """
+
+    sample_fps: float = Field(2.0, gt=0, description="Frames a second looked at to follow the picture.")
+    main_camera_share: float = Field(
+        0.4, gt=0, le=1, description="Share of the frames most like each other that the main camera is learned from."
+    )
+    main_camera_tolerance: float = Field(
+        4.0, gt=0, description="How much more than its usual wobble a frame may differ and still be the main camera."
+    )
+    main_camera_min_diff: float = Field(
+        3.0, gt=0, description="A frame this close to the main camera (mean Lab difference of a thumbnail) is it."
+    )
+    floor_frames: int = Field(30, ge=1, description="Main-camera frames whose median shows the empty court floor.")
+    floor_margin_px: int = Field(6, ge=0, description="Feet this many pixels off the floor still stand on it.")
+    players: int = Field(4, ge=1, description="People on court when a point is played.")
+    hit_camera_slack_s: float = Field(
+        0.6, ge=0, description="A hit counts if the main camera was on within this long of it (B1)."
+    )
+    min_main_share: float = Field(0.7, ge=0, le=1, description="B1: share of a point the main camera must show.")
+    min_players_share: float = Field(
+        0.5,
+        ge=0,
+        le=1,
+        description="B2 and B3: share of a point's main-camera frames with four players, two a side. Players "
+        "crowding the net hide each other, so a real point can show only three for a while.",
+    )
+    max_hits_per_s: float = Field(2.6, gt=0, description="B4: more hits a second than this is more than one ball.")
+    max_point_s: float = Field(120.0, gt=0, description="B5: longer than this without a pause is not one point.")
+
+
 class AudioConfig(BaseModel):
     hit_band_hz: tuple[float, float] = Field(
         (1500.0, 8000.0), description="Frequency band where a ball hit's pop stands out."
@@ -319,11 +372,17 @@ class LiveConfig(BaseModel):
 
 
 class EngineConfig(BaseModel):
+    mode: Literal["personal", "broadcast"] = Field(
+        "personal",
+        description="'personal': points from the sound alone, as for your own phone or club camera. 'broadcast': "
+        "a TV broadcast, where the picture also decides what is match play (see BroadcastConfig).",
+    )
     detector: DetectorConfig = DetectorConfig()
     tracking: TrackingConfig = TrackingConfig()
     analytics: AnalyticsConfig = AnalyticsConfig()
     audio: AudioConfig = AudioConfig()
     clips: ClipsConfig = ClipsConfig()
+    broadcast: BroadcastConfig = BroadcastConfig()
     ball: BallConfig = BallConfig()
     shots: ShotsConfig = ShotsConfig()
     report: ReportConfig = ReportConfig()

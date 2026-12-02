@@ -13,6 +13,7 @@ import { PlayerTagger } from "@/components/Tags";
 import { ProgressBar, StatusBadge, formatBytes, formatTime } from "@/components/common";
 import { Api, ApiError, type FixIn, type Match, type Results as ResultsData, type TagIn } from "@/lib/api";
 import { cameraAdvice } from "@/lib/checks";
+import { MODE_LABEL, type Mode } from "@/lib/modes";
 import { LABEL_GOAL, labelCounts, labelGap, labelsToDo, liveNames, suggestions } from "@/lib/tags";
 
 // Static export can't pre-render one page per match, so the id is a query
@@ -106,6 +107,15 @@ function MatchView() {
       setResults(null);
       fetchedTo.current = null;
       await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  async function moveTo(mode: Mode) {
+    setError(null);
+    try {
+      setMatch(await api.setMode(id, mode));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -221,6 +231,12 @@ function MatchView() {
         {new Date(match.created_at).toLocaleString()}
         {match.duration_s ? ` · ${formatTime(match.duration_s)}` : ""}
       </p>
+      <ModeRow
+        mode={match.mode ?? "personal"}
+        resultsMode={results?.clips ? (results.clips.mode ?? "personal") : null}
+        busy={busy}
+        onMove={moveTo}
+      />
 
       {!uploaded && (
         <section className="card">
@@ -396,5 +412,34 @@ function LiveNote({ covered, duration, running }: { covered: number; duration: n
         : "The points are in. Player stats, shots and the report appear once the first few minutes are tracked."}{" "}
       The best points, reels and shorts come when the analysis finishes, and player numbers can still change then.
     </p>
+  );
+}
+
+/** Which tab the match is in, and so whose rules find its points; it can move to the other one. */
+function ModeRow({
+  mode,
+  resultsMode,
+  busy,
+  onMove,
+}: {
+  mode: Mode;
+  resultsMode: Mode | null; // the rules the current results were found with
+  busy: boolean;
+  onMove: (mode: Mode) => void;
+}) {
+  const other: Mode = mode === "broadcast" ? "personal" : "broadcast";
+  return (
+    <div className="row small" style={{ margin: "-4px 0 12px" }}>
+      <span className="badge">{MODE_LABEL[mode]}</span>
+      <button onClick={() => onMove(other)} disabled={busy}>
+        Move to {MODE_LABEL[other]}
+      </button>
+      {resultsMode && resultsMode !== mode && (
+        <span className="muted">
+          These points were found with the {MODE_LABEL[resultsMode]} rules. Analyse again to use the{" "}
+          {MODE_LABEL[mode]} rules.
+        </span>
+      )}
+    </div>
   );
 }

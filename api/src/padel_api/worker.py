@@ -22,7 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import jobs
-from .db import Database, Job, Match
+from .db import Database, Job, Match, mode_of
 from .settings import Settings, get_settings
 from .storage import LocalStorage
 
@@ -72,7 +72,8 @@ def process(
     tags = list(match.tags or [])
     extra = {"fixes": list(match.fixes)} if match.fixes else {}
     try:
-        config = EngineConfig.model_validate(job.config or {})
+        # The match's tab decides whose rules find the points, unless the job says otherwise.
+        config = EngineConfig.model_validate({"mode": mode_of(match), **(job.config or {})})
         calib = None
         if match.calibration:
             c = match.calibration

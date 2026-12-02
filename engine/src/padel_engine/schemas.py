@@ -54,6 +54,16 @@ class RallyInfo(BaseModel):
     clip: str | None = None  # this point on its own (points/point_001.mp4), relative path
 
 
+class LeftOutInfo(BaseModel):
+    """Hitting that broadcast mode did not count as a point, and the rule that said so."""
+
+    start_s: float
+    end_s: float
+    hits: int
+    rule: str  # B1 ... B5 (config.BroadcastConfig)
+    reason: str
+
+
 class MomentInfo(BaseModel):
     time_s: float
     excess_db: float  # dB above the match's typical shot
@@ -79,6 +89,8 @@ class ClipsSummary(BaseModel):
     hits: int
     play_level_db: float  # typical shot loudness, the reference for "intense"
     rallies: list[RallyInfo]
+    mode: str = "personal"  # "personal" or "broadcast": whose rules found the points
+    left_out: list[LeftOutInfo] = []  # broadcast mode: hitting that is not match play, and why
     moments: list[MomentInfo]
     clips: list[ClipInfo]
     highlights: str | None  # relative path of the highlight reel, if any rally was found
