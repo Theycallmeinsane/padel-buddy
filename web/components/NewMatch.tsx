@@ -57,7 +57,7 @@ export default function NewMatch({ onUploaded }: { onUploaded: (matchId: string)
   }
 
   return (
-    <section className="card">
+    <section className="card" id="new-match">
       <h2>New match</h2>
       <div className="row" style={{ marginBottom: 12 }}>
         <div className="grow">
