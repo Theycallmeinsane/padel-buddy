@@ -9,7 +9,7 @@ const LINKS = [
   { href: "/settings/", label: "Settings" },
 ];
 
-// Padel Buddy's own mark: a slanted racket in royal blue with a coral ball.
+// The app mark: a slanted racket in royal blue with a coral ball.
 export function Logo() {
   return (
     <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -32,10 +32,10 @@ export default function Masthead() {
   return (
     <header className="masthead">
       <div className="bar brandbar">
-        <Link href="/" className="brand" aria-label="Padel Buddy home">
+        <Link href="/" className="brand" aria-label="Match Up home">
           <Logo />
           <span className="name">
-            <strong>Padel Buddy</strong>
+            <strong>Match Up</strong>
             <span className="eyebrow">Match analysis</span>
           </span>
         </Link>
