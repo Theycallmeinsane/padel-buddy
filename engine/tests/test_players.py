@@ -471,3 +471,39 @@ def test_broadcast_mode_turns_on_brightness_and_the_side_rule():
     assert b.side_rule_weight > 0 and b.appearance_brightness
     mine = EngineConfig.model_validate({"mode": "broadcast", "tracking": {"side_rule_weight": 0.0}}).tracking
     assert mine.side_rule_weight == 0 and mine.appearance_brightness
+
+
+def halved(pid, first, last, look, near_share):
+    """A segment seen clearly from ``first`` to ``last``, ``near_share`` of it on the camera's half."""
+    s = Segment(pid, first)
+    n = last - first + 1
+    for k, f in enumerate(range(first, last + 1)):
+        s.add(f, look, 0, k < near_share * n)
+    return s
+
+
+def test_players_are_numbered_by_the_pairs_that_share_a_half():
+    """First seen walking across the net, a pair came out as P1 and P3; partners share a half, opponents don't."""
+    from padel_engine.players import team_numbers
+
+    look = kit(0.5)
+    segments = []
+    for n in range(4):  # four stretches; the teams change ends after the second
+        a, b = n * 300, n * 300 + 299
+        near = n < 2
+        segments += [
+            halved("P1", a, b, look, 1.0 if near else 0.0), halved("P3", a, b, look, 1.0 if near else 0.0),
+            halved("P2", a, b, look, 0.0 if near else 1.0), halved("P4", a, b, look, 0.0 if near else 1.0),
+        ]
+    labels = [s.player_id for s in segments]
+    assert team_numbers(segments, labels) == {"P3": "P2", "P2": "P3"}  # P1+P3 start on the camera's side: team A
+
+    right = [{"P2": "P3", "P3": "P2"}.get(p, p) for p in labels]
+    assert team_numbers(segments, right) == {}  # already right: nothing changes
+    assert team_numbers([Segment(p, 0) for p in "P1 P2 P3 P4".split()], ["P1", "P2", "P3", "P4"]) == {}  # can't tell
+
+
+def test_segments_keep_their_half_on_disk(tmp_path):
+    s = halved("P1", 0, 9, kit(0.5), 0.3)
+    save_segments(tmp_path / "s.json", [s])
+    assert load_segments(tmp_path / "s.json")[0].near == 3

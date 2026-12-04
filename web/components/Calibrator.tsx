@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Api, ApiError, type AutoCalibration, type Keypoint } from "@/lib/api";
+import { Api, ApiError, type AutoCalibration, type Keypoint, type Match } from "@/lib/api";
 import { formatTime } from "./common";
 import { cameraAdvice } from "@/lib/checks";
 
@@ -39,9 +39,38 @@ export default function Calibrator({ api, matchId, durationS, onSaved, onCancel 
   const [finding, setFinding] = useState(false);
   const img = useRef<HTMLImageElement>(null);
 
+  // Other calibrated matches: one filmed by the same camera (a tournament court on TV, the same phone stand) fits.
+  const [others, setOthers] = useState<Match[]>([]);
+
   useEffect(() => {
     api.keypoints().then(setKeypoints).catch((e: Error) => setError(e.message));
-  }, [api]);
+    api
+      .listMatches()
+      .then((all) => setOthers(all.filter((m) => m.calibrated && m.id !== matchId)))
+      .catch(() => setOthers([]));
+  }, [api, matchId]);
+
+  async function copyFrom(otherId: string) {
+    if (!otherId) return;
+    setError(null);
+    setWarning(null);
+    try {
+      const got = await api.calibrationPoints(otherId);
+      // Same camera, maybe saved at another resolution: scale the points to this video's frames.
+      const [sx, sy] = size ? [size[0] / got.image_size[0], size[1] / got.image_size[1]] : [1, 1];
+      const known = keypoints.filter((k) => k.name in got.points).map((k) => k.name);
+      setPoints(
+        Object.fromEntries(
+          known.map((n) => [n, [got.points[n][0] * sx, got.points[n][1] * sy] as [number, number]]),
+        ),
+      );
+      setOrder(known);
+      setStep(keypoints.length);
+      setAuto(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : (e as Error).message);
+    }
+  }
 
   const current = keypoints[step];
   const frameUrl = useMemo(() => api.frameUrl(matchId, t), [api, matchId, t]);
@@ -130,7 +159,9 @@ export default function Calibrator({ api, matchId, durationS, onSaved, onCancel 
       <p className="small muted" style={{ marginTop: 0 }}>
         Press <strong>Find the court for me</strong> to have the court found from its white lines, or click each
         highlighted point on the frame where the court lines meet the floor. Skip any point you can&apos;t see.
-        Four points is the minimum; six or more spread over the court work best.
+        Four points is the minimum; six or more spread over the court work best. TV broadcasts film from too high
+        for the court to be found by itself: click the points once, then other matches from the same court can use
+        them.
       </p>
       <div className="calib">
         <div>
@@ -200,6 +231,12 @@ export default function Calibrator({ api, matchId, durationS, onSaved, onCancel 
             {current ? (
               <>
                 Click: <strong>{current.name.replaceAll("_", " ")}</strong>
+                {current.name.startsWith("net") && (
+                  <span className="small muted" style={{ display: "block" }}>
+                    Where the net meets the floor, not its top: from a high camera the top is a long way off. Skip
+                    it if you can&apos;t see the floor there.
+                  </span>
+                )}
               </>
             ) : (
               <strong>All points done</strong>
@@ -210,6 +247,19 @@ export default function Calibrator({ api, matchId, durationS, onSaved, onCancel 
               {finding ? "Looking for the lines…" : "Find the court for me"}
             </button>
           </div>
+          {others.length > 0 && (
+            <label className="small" style={{ display: "block", marginTop: 8 }}>
+              <span className="muted">Same camera as another match? </span>
+              <select value="" onChange={(e) => copyFrom(e.target.value)} disabled={!keypoints.length}>
+                <option value="">Use its court…</option>
+                {others.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.title} ({new Date(m.created_at).toLocaleDateString()})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <div className="row small" style={{ marginTop: 8 }}>
             <button onClick={() => setStep(step + 1)} disabled={!current}>Skip</button>
             <button onClick={undo} disabled={!order.length}>Undo</button>

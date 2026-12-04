@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from padel_api import jobs, worker
-from padel_api.db import Database
+from padel_api.db import Database, Match
 from padel_api.main import create_app
 from padel_api.settings import Settings
 from padel_api.storage import LocalStorage
@@ -1118,3 +1118,52 @@ def test_import_command_takes_a_mode(settings, tmp_path, capsys):
     local.main(["import", str(make_video(tmp_path / "b.mp4")), "--mode", "personal"], settings)
     modes = {m["title"]: m["mode"] for m in TestClient(create_app(settings)).get("/matches").json()}
     assert modes == {"a": "broadcast", "b": "personal"}
+
+
+def test_analysing_again_never_fails_on_a_file_still_in_use(tmp_path, monkeypatch):
+    """On Windows an open file can't be deleted; a new analysis gets a fresh folder anyway."""
+    import shutil as _shutil
+
+    storage = LocalStorage(tmp_path)
+    old = storage.match_dir("m") / "run"  # a folder from before run folders had their own names
+    old.mkdir(parents=True)
+    (old / "overlay.json").write_text("old")
+    assert storage.run_dir("m") == old
+
+    real = _shutil.rmtree
+    monkeypatch.setattr(_shutil, "rmtree", lambda p, ignore_errors=False: None)  # nothing can be deleted
+    first = storage.reset_run("m")
+    assert first != old and storage.run_dir("m") == first and list(first.iterdir()) == []
+    assert storage.run_file("m", "overlay.json") is None  # the old run's files are not served
+
+    monkeypatch.setattr(_shutil, "rmtree", real)
+    second = storage.reset_run("m")
+    assert storage.run_dir("m") == second and second != first
+    assert not old.exists() and not first.exists()  # left-overs go once they can
+
+
+def test_the_same_video_uploaded_again_keeps_its_calibration_and_names(settings, tmp_path):
+    from padel_api.main import import_video
+
+    src = make_video(tmp_path / "match.mp4")
+    first = import_video(settings, src)
+    c = TestClient(create_app(settings))
+    points = {"far_left_corner": [400, 200], "far_right_corner": [880, 200],
+              "near_service_left": [200, 560], "near_service_center": [640, 560], "near_service_right": [1080, 560]}
+    assert c.put(f"/matches/{first.id}/calibration", json={"image_size": [1280, 720], "points": points}).status_code == 200
+    got = c.get(f"/matches/{first.id}/calibration").json()  # for the Calibrator to reuse on another match
+    assert got["image_size"] == [1280, 720] and got["points"]["far_left_corner"] == [400, 200]
+    db = Database(settings.db_url)
+    with db.sessions() as s:
+        m = s.get(Match, first.id)
+        m.tags = [{"id": "t1", "time_s": 1.0, "x": 600, "y": 500, "name": "Bernal", "player": "P1", "applied": True}]
+        s.commit()
+
+    again = import_video(settings, src)
+    other = import_video(settings, make_video(tmp_path / "other.mp4", seconds=2.0))
+    got = c.get(f"/matches/{again.id}").json()
+    assert got["calibrated"] and not c.get(f"/matches/{other.id}").json()["calibrated"]
+    assert c.get(f"/matches/{other.id}/calibration").status_code == 404
+    with db.sessions() as s:
+        tags = s.get(Match, again.id).tags
+    assert [(t["name"], t["applied"], t["player"]) for t in tags] == [("Bernal", None, None)]

@@ -447,6 +447,10 @@ export class Api {
   // Finds the court from its white lines; proposes points, saves nothing. Takes 10-30 s.
   autoCalibration = (id: string, t: number) =>
     this.request<AutoCalibration>(`/matches/${id}/calibration/auto?t=${t}`, { method: "POST" });
+  calibrationPoints = (id: string) =>
+    this.request<{ image_size: [number, number]; points: Record<string, [number, number]> }>(
+      `/matches/${id}/calibration`,
+    );
   clearCalibration = (id: string) => this.request<void>(`/matches/${id}/calibration`, { method: "DELETE" });
   analyze = (id: string, config?: object) =>
     this.request<Job>(`/matches/${id}/analyze`, { method: "POST", body: JSON.stringify({ config: config ?? null }) });

@@ -9,9 +9,11 @@ rest of the API only talks to this interface.
 from __future__ import annotations
 
 import shutil
+import time
 from pathlib import Path
 
 ALLOWED_VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".avi"}
+CURRENT_RUN = "current_run"  # names the run folder in use; without it, ``run``
 
 
 class LocalStorage:
@@ -42,7 +44,13 @@ class LocalStorage:
             f.unlink(missing_ok=True)
 
     def run_dir(self, match_id: str) -> Path:
-        return self.match_dir(match_id) / "run"
+        """The folder of the match's current analysis: ``run``, or the one ``current_run`` names."""
+        pointer = self.match_dir(match_id) / CURRENT_RUN
+        try:
+            name = pointer.read_text().strip()
+        except OSError:
+            name = ""
+        return self.match_dir(match_id) / (name if name.startswith("run") and "/" not in name else "run")
 
     def run_file(self, match_id: str, rel: str) -> Path | None:
         """Resolve a path inside the run folder, refusing anything outside it."""
@@ -53,9 +61,29 @@ class LocalStorage:
         return target
 
     def reset_run(self, match_id: str) -> Path:
-        run = self.run_dir(match_id)
-        shutil.rmtree(run, ignore_errors=True)
-        run.mkdir(parents=True)
+        """A fresh, empty run folder for a new analysis, made the current one.
+
+        Each analysis gets a folder of its own. On Windows a file that is
+        open (a video the browser is still streaming) can't be deleted, so
+        wiping and reusing one folder failed with FileExistsError and left
+        old files behind; now old folders are only cleared up afterwards,
+        and whatever is still locked goes at the next analysis.
+        """
+        base = self.match_dir(match_id)
+        base.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        run = base / f"run-{stamp}"
+        n = 1
+        while run.exists():
+            n += 1
+            run = base / f"run-{stamp}-{n}"
+        run.mkdir()
+        tmp = base / f"{CURRENT_RUN}.tmp"
+        tmp.write_text(run.name)
+        tmp.replace(base / CURRENT_RUN)
+        for old in base.glob("run*"):
+            if old.is_dir() and old != run:
+                shutil.rmtree(old, ignore_errors=True)
         return run
 
     def delete(self, match_id: str) -> None:
