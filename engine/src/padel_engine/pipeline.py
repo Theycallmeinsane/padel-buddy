@@ -32,7 +32,7 @@ from .config import EngineConfig
 from .detection import PersonTracker, YoloPersonTracker, detect_batch
 from .players import (
     NOT_A_PLAYER, PLAYER_IDS, TEAM_OF, Candidate, PlayerAssigner, Segment, appearance_of, load_segments,
-    repair_identities, save_segments,
+    repair_identities, save_segments, team_numbers,
 )
 from .schemas import CalibrationMeta, PlayerStats, TrackingSummary, VideoMeta
 from .tags import Fix, Resolved, Tag, apply_fixes, resolve
@@ -238,6 +238,11 @@ def label_rows(
             # break to swap at, cannot all hold; those are reported.
             missed = [found.pin_tags[i] for i, p in found.pins.items() if labels[i] != p]
             found.unmatched = sorted(found.unmatched + missed)
+    # P1/P2 and P3/P4 must be the real pairs of partners; names move with their players.
+    renumber = team_numbers(segments, labels)
+    if renumber:
+        labels = [renumber.get(p, p) for p in labels]
+        found.names = {renumber.get(p, p): n for p, n in found.names.items()}
     for row in rows:
         row["player"] = labels[row["segment"]]
     if fixes:
