@@ -403,3 +403,71 @@ def test_segments_keep_the_shape_of_their_colours(tmp_path):
         save_segments(tmp_path / "s.json", [a, b])
         back = load_segments(tmp_path / "s.json")
         assert back[0].colour.shape == bins and back[1].colour is None
+
+
+def sided(pid, first, last, look, side, after=None):
+    """A segment seen clearly from ``first`` to ``last``, standing on its own right (+1) or left (-1)."""
+    s = Segment(pid, first, after=after)
+    for f in range(first, last + 1):
+        s.add(f, look, side)
+    return s
+
+
+def test_own_side_is_seen_from_the_player_facing_the_net():
+    from padel_engine.players import own_side
+
+    # Near half: the camera's right is the player's right. Far half: it is their left.
+    assert own_side(np.array([8.0, 4.0])) == 1 and own_side(np.array([2.0, 4.0])) == -1
+    assert own_side(np.array([8.0, 16.0])) == -1 and own_side(np.array([2.0, 16.0])) == 1
+    assert own_side(np.array([5.2, 4.0])) == 0  # on the centre line: neither
+
+
+def test_the_side_rule_tells_partners_in_one_kit_apart():
+    """Partners in the same shirt, each keeping their side; after every camera cut the live pass guessed."""
+    same, green, yellow = kit(0.5), colour(6), colour(12)
+    segments, truth = [], []
+    for n in range(8):  # eight stretches between cuts; the live pass swapped the partners in every other one
+        a, b = n * 100, n * 100 + 89
+        swap = n % 2 == 1
+        segments += [sided("P2" if swap else "P1", a, b, same, -1), sided("P1" if swap else "P2", a, b, same, 1)]
+        truth += ["P1", "P2"]
+    segments += [track("P3", 0, 799, green), track("P4", 0, 799, yellow)]
+    truth += ["P3", "P4"]
+
+    off = repair_identities(segments, TrackingConfig())
+    assert off[:16] != truth[:16]  # colour alone can't tell them apart
+    on = TrackingConfig(side_rule_weight=0.3)
+    assert repair_identities(segments, on) == truth
+    # A tag decides which side a player plays, for the whole match.
+    tagged = repair_identities(segments, on, {0: "P2"})
+    assert tagged[:16] == ["P2", "P1"] * 8
+
+
+def test_the_side_rule_gives_way_to_shirts():
+    """Someone on the wrong side in the other team's shirt stays in their own team."""
+    white, black = kit(0.5), colour(12)
+    segments = [
+        sided("P1", 0, 199, white, -1), sided("P2", 0, 199, white, 1),
+        sided("P3", 0, 199, black, 1), sided("P4", 0, 199, black, -1),
+        sided("P1", 300, 340, white, 1),  # P1 crossed over for a while, after a cut
+    ]
+    labels = repair_identities(segments, TrackingConfig(side_rule_weight=0.3, appearance_brightness=True))
+    assert labels[4] in ("P1", "P2")
+
+
+def test_segments_keep_their_sides_on_disk(tmp_path):
+    s = sided("P1", 0, 9, kit(0.5), 1)
+    s.add(10, None, -1)
+    save_segments(tmp_path / "s.json", [s])
+    back = load_segments(tmp_path / "s.json")[0]
+    assert (back.right, back.left) == (10, 1)
+
+
+def test_broadcast_mode_turns_on_brightness_and_the_side_rule():
+    from padel_engine.config import EngineConfig
+
+    assert EngineConfig().tracking.side_rule_weight == 0 and not EngineConfig().tracking.appearance_brightness
+    b = EngineConfig(mode="broadcast").tracking
+    assert b.side_rule_weight > 0 and b.appearance_brightness
+    mine = EngineConfig.model_validate({"mode": "broadcast", "tracking": {"side_rule_weight": 0.0}}).tracking
+    assert mine.side_rule_weight == 0 and mine.appearance_brightness

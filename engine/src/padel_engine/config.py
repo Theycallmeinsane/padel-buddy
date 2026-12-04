@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class DetectorConfig(BaseModel):
@@ -137,6 +137,23 @@ class TrackingConfig(BaseModel):
         False,
         description="Also let the colour repair re-decide who is who after every close pass, not only after "
         "a gap. Off: a track cut where two players parted stays one person unless a tag says otherwise.",
+    )
+    side_rule_weight: float = Field(
+        0.0,
+        ge=0,
+        description="Padel's side rule in the repair: each partner keeps one side of the court (drive on the "
+        "right, backhand on the left), so every frame a piece stands on the other side of a player's own side "
+        "costs this much (colour distance per frame). Tells apart partners in the same kit; 0 is off. Broadcast "
+        "mode turns it on.",
+    )
+    side_rule_margin_m: float = Field(
+        0.5, ge=0, description="Within this of the centre line someone counts as on neither side."
+    )
+    side_rule_min_s: float = Field(
+        5.0, gt=0, description="A player's side is only decided from at least this much time clearly on a side."
+    )
+    side_rule_min_share: float = Field(
+        0.6, gt=0.5, le=1, description="...and only when this share of that time is on one side."
     )
 
 
@@ -388,3 +405,22 @@ class EngineConfig(BaseModel):
     report: ReportConfig = ReportConfig()
     output: OutputConfig = OutputConfig()
     live: LiveConfig = LiveConfig()
+
+    @model_validator(mode="after")
+    def _broadcast_tracking(self) -> EngineConfig:
+        """A TV broadcast tells players apart its own way, unless the tracking settings say otherwise.
+
+        Teams there often play in white against black, which hue and
+        saturation alone can't tell apart, so brightness counts too; and
+        partners wear the same kit, so the side rule tells them apart.
+        """
+        if self.mode == "broadcast":
+            given = self.tracking.model_fields_set
+            update = {k: v for k, v in BROADCAST_TRACKING.items() if k not in given}
+            if update:
+                self.tracking = self.tracking.model_copy(update=update)
+        return self
+
+
+# Tracking settings broadcast mode uses unless they are set.
+BROADCAST_TRACKING = {"appearance_brightness": True, "side_rule_weight": 0.3}

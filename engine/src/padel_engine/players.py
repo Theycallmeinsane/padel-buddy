@@ -98,13 +98,19 @@ class Segment:
     clear: int = 0  # frames whose colours were seen clearly
     colour_sum: np.ndarray | float = 0.0  # takes the shape of the colours added
     after: int | None = None  # the segment it continues, when cut only because two players parted
+    right: int = 0  # frames stood clearly on their own right of the centre line (as they face the net)
+    left: int = 0  # the same on their own left
 
-    def add(self, frame: int, appearance: np.ndarray | None) -> None:
+    def add(self, frame: int, appearance: np.ndarray | None, side: int = 0) -> None:
         self.last = frame
         self.frames += 1
         if appearance is not None:
             self.colour_sum = self.colour_sum + appearance.astype(np.float64)
             self.clear += 1
+        if side > 0:
+            self.right += 1
+        elif side < 0:
+            self.left += 1
 
     @property
     def colour(self) -> np.ndarray | None:
@@ -275,7 +281,8 @@ class PlayerAssigner:
             self.segments.append(Segment(slot.player_id, self.frames, after=slot.segment))
             slot.segment = len(self.segments) - 1
         slot.contact = near
-        self.segments[slot.segment].add(self.frames, cand.appearance if learn else None)
+        side = own_side(cand.court_xy, cfg.side_rule_margin_m)
+        self.segments[slot.segment].add(self.frames, cand.appearance if learn else None, side)
 
         slot.xy = cand.court_xy.copy()
         slot.last_time = time_s
@@ -427,6 +434,7 @@ def _repair(
     teach = {u for u, m in enumerate(merged) if m.clear >= min_clear or (u in fixed and m.clear)}
     protos: dict[int, np.ndarray] = {}
     others = None  # how the people tagged as not players look
+    sides: dict[int, int] = {}
     if cfg.repair_identities:
         # What tags say comes first, then each player's earliest long stretch.
         protos = _prototypes(merged, fixed, list(fixed))
@@ -434,8 +442,10 @@ def _repair(
             if labels[u] != _NOBODY:
                 protos.setdefault(labels[u], merged[u].colour)
         others = _mean_colour([merged[u] for u, k in fixed.items() if k == _NOBODY])
+    if cfg.side_rule_weight > 0:
+        sides = _sides(merged, fixed, dict(enumerate(labels)), cfg, earliest=True)
     for _ in range(_REPAIR_ROUNDS):
-        cost = _label_costs(merged, own, protos, cfg, weight, others)
+        cost = _label_costs(merged, own, protos, cfg, weight, others, sides)
         for u, k in fixed.items():
             cost[u] = _PINNED
             cost[u, _NOBODY] = _NEVER  # a tag naming a player cannot be met by dropping the piece
@@ -447,6 +457,8 @@ def _repair(
         labels, own = new, follow
         if cfg.repair_identities:
             protos = _prototypes(merged, dict(enumerate(labels)), teach)
+        if cfg.side_rule_weight > 0:
+            sides = _sides(merged, fixed, dict(enumerate(labels)), cfg)
     out = [0] * len(segments)
     for u, members in enumerate(units):
         for i in members:
@@ -467,6 +479,8 @@ def _merge(segments: list[Segment], members: list[int]) -> Segment:
     merged.frames = sum(p.frames for p in parts)
     merged.clear = sum(p.clear for p in parts)
     merged.colour_sum = sum(p.colour_sum for p in parts)
+    merged.right = sum(p.right for p in parts)
+    merged.left = sum(p.left for p in parts)
     return merged
 
 
@@ -480,6 +494,44 @@ def _prototypes(units: list[Segment], label: dict[int, int], use) -> dict[int, n
     return protos
 
 
+def _sides(
+    units: list[Segment], fixed: dict[int, int], label: dict[int, int], cfg: TrackingConfig,
+    earliest: bool = False,
+) -> dict[int, int]:
+    """Each player's side of the court (+1 their right, -1 their left), where the evidence is clear.
+
+    Tags come first: the pieces tags name say which side each named player
+    plays, for the whole match. A player no tag settles takes the side
+    their pieces stand on most, or with ``earliest`` (before the repair has
+    run) the side of their earliest long piece, as their colours do: the
+    live labels may be mixed up later on. Partners play opposite sides, so
+    where both come out on the same side only the clearer one keeps it.
+    """
+    min_frames = cfg.side_rule_min_s * cfg.process_fps
+    if earliest:
+        first: dict[int, int] = {}
+        for u in sorted(label, key=lambda u: units[u].first):
+            if label[u] < len(PLAYER_IDS) and units[u].right + units[u].left >= min_frames:
+                first.setdefault(label[u], u)
+        label = {u: k for k, u in first.items()}
+    sides: dict[int, tuple[int, float]] = {}  # player -> (side, how clear: share of frames on it)
+    for source in (fixed, label):
+        for k in range(len(PLAYER_IDS)):
+            if k in sides:
+                continue
+            mine = [units[u] for u, j in source.items() if j == k]
+            r, l = sum(s.right for s in mine), sum(s.left for s in mine)
+            if r + l < min_frames:
+                continue
+            share = max(r, l) / (r + l)
+            if share >= cfg.side_rule_min_share:
+                sides[k] = (1 if r > l else -1, share)
+    for a, b in ((0, 1), (2, 3)):  # partners: P1/P2, P3/P4
+        if a in sides and b in sides and sides[a][0] == sides[b][0]:
+            del sides[a if sides[a][1] < sides[b][1] else b]
+    return {k: v for k, (v, _) in sides.items()}
+
+
 def _mean_colour(parts: list[Segment]) -> np.ndarray | None:
     parts = [s for s in parts if s.clear]
     if not parts:
@@ -489,13 +541,15 @@ def _mean_colour(parts: list[Segment]) -> np.ndarray | None:
 
 def _label_costs(
     segments: list[Segment], own: list[int], protos: dict[int, np.ndarray], cfg: TrackingConfig,
-    weight: list[float], others: np.ndarray | None = None,
+    weight: list[float], others: np.ndarray | None = None, sides: dict[int, int] | None = None,
 ) -> np.ndarray:
     """Cost of calling each segment each player, or not a player (the last column).
 
     Colour distance per clear frame, plus a fee for a new label. Only a piece
     that looks like ``others`` (people tagged as not players), or that leans
-    to not being a player already, can be no player.
+    to not being a player already, can be no player. With ``sides`` (each
+    player's side of the court), every frame a piece stands on the other
+    side costs ``side_rule_weight``: that tells apart partners in one kit.
     """
     cost = np.zeros((len(segments), len(PLAYER_IDS) + 1))
     min_clear = cfg.repair_min_clear_s * cfg.process_fps
@@ -509,6 +563,8 @@ def _label_costs(
             cost[i, :_NOBODY] = [s.clear * dist.get(k, neutral) for k in range(_NOBODY)]
             if others is not None:
                 cost[i, _NOBODY] = s.clear * appearance_distance(colour, others)
+        for k, side in (sides or {}).items():
+            cost[i, k] += cfg.side_rule_weight * (s.left if side > 0 else s.right)
         fee = s.frames * cfg.repair_switch_cost * weight[i]
         cost[i] += fee
         cost[i, own[i]] -= fee
@@ -624,6 +680,22 @@ def appearance_distance(a: np.ndarray | None, b: np.ndarray | None) -> float:
     return float(cv2.compareHist(a.astype(np.float32), b.astype(np.float32), cv2.HISTCMP_BHATTACHARYYA))
 
 
+def own_side(xy: np.ndarray, margin_m: float = 0.5) -> int:
+    """+1 when someone stands on their own right of the centre line, -1 on their left, 0 near the line.
+
+    Players face the net: on the near half (the camera's side) their right
+    is the camera's right, on the far half it is the camera's left. In
+    padel each partner keeps one side for the whole match (the drive player
+    on the right, the backhand player on the left), so this tells partners
+    in the same kit apart.
+    """
+    off = float(xy[0]) - court.CENTER_X
+    if abs(off) < margin_m:
+        return 0
+    right = off > 0 if court.side_of(float(xy[1])) == "near" else off < 0
+    return 1 if right else -1
+
+
 def save_segments(path: str | Path, segments: list[Segment]) -> None:
     """Every segment with its colours, so who is who can be decided again (after a tag) without re-tracking."""
     bins = next((s.colour.shape for s in segments if s.clear), _HIST_BINS)
@@ -632,9 +704,10 @@ def save_segments(path: str | Path, segments: list[Segment]) -> None:
         colour = s.colour if s.clear else np.zeros(bins)
         rows.append({
             "player": s.player_id, "first": s.first, "last": s.last, "frames": s.frames, "clear": s.clear,
-            "after": s.after, "colour": [round(float(v), 4) or 0 for v in colour.reshape(-1)],
+            "after": s.after, "right": s.right, "left": s.left,
+            "colour": [round(float(v), 4) or 0 for v in colour.reshape(-1)],
         })
-    data = {"version": 2, "bins": list(bins), "segments": rows}
+    data = {"version": 3, "bins": list(bins), "segments": rows}
     Path(path).write_text(json.dumps(data, separators=(",", ":")))
 
 
@@ -643,7 +716,8 @@ def load_segments(path: str | Path) -> list[Segment]:
     bins = tuple(data.get("bins", _HIST_BINS))  # version 1 had no brightness
     segments = []
     for r in data["segments"]:
-        s = Segment(r["player"], r["first"], r["last"], r["frames"], r["clear"], after=r["after"])
+        s = Segment(r["player"], r["first"], r["last"], r["frames"], r["clear"], after=r["after"],
+                    right=r.get("right", 0), left=r.get("left", 0))  # version 2 had no sides
         s.colour_sum = np.array(r["colour"], dtype=np.float64).reshape(bins) * s.clear
         segments.append(s)
     return segments
