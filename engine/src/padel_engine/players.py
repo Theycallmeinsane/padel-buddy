@@ -100,8 +100,9 @@ class Segment:
     after: int | None = None  # the segment it continues, when cut only because two players parted
     right: int = 0  # frames stood clearly on their own right of the centre line (as they face the net)
     left: int = 0  # the same on their own left
+    near: int = 0  # frames on the near half (the camera's side of the net)
 
-    def add(self, frame: int, appearance: np.ndarray | None, side: int = 0) -> None:
+    def add(self, frame: int, appearance: np.ndarray | None, side: int = 0, near: bool = False) -> None:
         self.last = frame
         self.frames += 1
         if appearance is not None:
@@ -111,6 +112,8 @@ class Segment:
             self.right += 1
         elif side < 0:
             self.left += 1
+        if near:
+            self.near += 1
 
     @property
     def colour(self) -> np.ndarray | None:
@@ -282,7 +285,8 @@ class PlayerAssigner:
             slot.segment = len(self.segments) - 1
         slot.contact = near
         side = own_side(cand.court_xy, cfg.side_rule_margin_m)
-        self.segments[slot.segment].add(self.frames, cand.appearance if learn else None, side)
+        near_half = court.side_of(float(cand.court_xy[1])) == "near"
+        self.segments[slot.segment].add(self.frames, cand.appearance if learn else None, side, near_half)
 
         slot.xy = cand.court_xy.copy()
         slot.last_time = time_s
@@ -481,6 +485,7 @@ def _merge(segments: list[Segment], members: list[int]) -> Segment:
     merged.colour_sum = sum(p.colour_sum for p in parts)
     merged.right = sum(p.right for p in parts)
     merged.left = sum(p.left for p in parts)
+    merged.near = sum(p.near for p in parts)
     return merged
 
 
@@ -508,6 +513,7 @@ def _sides(
     where both come out on the same side only the clearer one keeps it.
     """
     min_frames = cfg.side_rule_min_s * cfg.process_fps
+    teams = _teams(units, label)
     if earliest:
         first: dict[int, int] = {}
         for u in sorted(label, key=lambda u: units[u].first):
@@ -526,10 +532,82 @@ def _sides(
             share = max(r, l) / (r + l)
             if share >= cfg.side_rule_min_share:
                 sides[k] = (1 if r > l else -1, share)
-    for a, b in ((0, 1), (2, 3)):  # partners: P1/P2, P3/P4
+    for a, b in teams or ((0, 1), (2, 3)):  # partners: whoever shares a half, else P1/P2 and P3/P4
         if a in sides and b in sides and sides[a][0] == sides[b][0]:
             del sides[a if sides[a][1] < sides[b][1] else b]
     return {k: v for k, (v, _) in sides.items()}
+
+
+def _teams(units: list[Segment], label: dict[int, int]) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """The two pairs of partners: the players who share a half of the court while play goes on.
+
+    Partners stay on their side of the net and opponents on the other, so
+    of the three ways to split four players into two pairs, the right one
+    has its pairs on the same half nearly all the time. Measured over
+    pieces running at the same time, from the share of each on the near
+    half. None when the pieces say too little (no ``near`` counts: runs
+    from before they were kept).
+    """
+    by: dict[int, list[Segment]] = {}
+    for u, k in label.items():
+        if k < len(PLAYER_IDS) and units[u].frames and units[u].near <= units[u].frames:
+            by.setdefault(k, []).append(units[u])
+    if len(by) < 4 or not any(s.near for ss in by.values() for s in ss):
+        return None
+    together = np.zeros((4, 4))
+    overlap = np.zeros((4, 4))
+    for a, b in itertools.combinations(range(4), 2):
+        for x in by[a]:
+            px = x.near / x.frames
+            for y in by[b]:
+                n = min(x.last, y.last) - max(x.first, y.first) + 1
+                if n <= 0:
+                    continue
+                py = y.near / y.frames
+                overlap[a, b] += n
+                together[a, b] += n * (px * py + (1 - px) * (1 - py))
+    best, best_share = None, -1.0
+    for pairs in (((0, 1), (2, 3)), ((0, 2), (1, 3)), ((0, 3), (1, 2))):
+        n = sum(overlap[p] for p in pairs)
+        if n < _TEAM_MIN_FRAMES:
+            continue
+        share = sum(together[p] for p in pairs) / n
+        if share > best_share:
+            best, best_share = pairs, share
+    return best if best_share >= _TEAM_MIN_SHARE else None
+
+
+_TEAM_MIN_FRAMES = 100  # frames the two pairs must be seen at the same time before they are trusted
+_TEAM_MIN_SHARE = 0.75  # ...and the share of those spent on the same half
+
+
+def team_numbers(segments: list[Segment], labels: list[str]) -> dict[str, str]:
+    """How to renumber the players so P1/P2 and P3/P4 are the real pairs of partners.
+
+    Players are numbered by where they were when first seen; at the start
+    of a broadcast they may be walking across the net, so a pair can come
+    out as P1 and P3. Returns old number -> new number (empty when the
+    numbers are right, or the pieces can't tell): team A (P1/P2) is the pair
+    on the camera's side at the start, and each pair keeps its order.
+    """
+    ks = {u: _SLOT[p] for u, p in enumerate(labels) if p in _SLOT}
+    teams = _teams(segments, ks)
+    if teams is None or teams == ((0, 1), (2, 3)):
+        return {}
+
+    def near_at_start(pair: tuple[int, int]) -> float:
+        first = [segments[u] for u, k in ks.items() if k in pair]
+        start = min(s.first for s in first)
+        early = [s for s in first if s.first < start + _TEAM_START_FRAMES]
+        frames = sum(s.frames for s in early)
+        return sum(s.near for s in early) / frames if frames else 0.0
+
+    a, b = sorted(teams, key=near_at_start, reverse=True)
+    order = [*sorted(a), *sorted(b)]
+    return {PLAYER_IDS[old]: PLAYER_IDS[new] for new, old in enumerate(order) if old != new}
+
+
+_TEAM_START_FRAMES = 1200  # "at the start": the first two minutes at 10 analysed frames a second
 
 
 def _mean_colour(parts: list[Segment]) -> np.ndarray | None:
@@ -704,7 +782,7 @@ def save_segments(path: str | Path, segments: list[Segment]) -> None:
         colour = s.colour if s.clear else np.zeros(bins)
         rows.append({
             "player": s.player_id, "first": s.first, "last": s.last, "frames": s.frames, "clear": s.clear,
-            "after": s.after, "right": s.right, "left": s.left,
+            "after": s.after, "right": s.right, "left": s.left, "near": s.near,
             "colour": [round(float(v), 4) or 0 for v in colour.reshape(-1)],
         })
     data = {"version": 3, "bins": list(bins), "segments": rows}
@@ -717,7 +795,7 @@ def load_segments(path: str | Path) -> list[Segment]:
     segments = []
     for r in data["segments"]:
         s = Segment(r["player"], r["first"], r["last"], r["frames"], r["clear"], after=r["after"],
-                    right=r.get("right", 0), left=r.get("left", 0))  # version 2 had no sides
+                    right=r.get("right", 0), left=r.get("left", 0), near=r.get("near", 0))  # version 2 had no sides
         s.colour_sum = np.array(r["colour"], dtype=np.float64).reshape(bins) * s.clear
         segments.append(s)
     return segments

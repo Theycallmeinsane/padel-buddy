@@ -216,7 +216,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             match.video_size = match.video_received
         match.status = "uploading"
         if match.video_size is not None and match.video_received >= match.video_size:
-            _finish_upload(match, path)
+            _finish_upload(match, path, session)
         session.commit()
         return _upload_status(match)
 
@@ -333,6 +333,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             support=found.support, spread_px=round(found.rms_px, 2), far_error_m=round(found.far_error_m, 2),
             camera_height_m=round(found.camera_height_m, 2), frames_used=found.frames_used,
         )
+
+    @app.get("/matches/{match_id}/calibration", dependencies=auth)
+    def get_calibration(match: Match = Depends(load_match)) -> CalibrationIn:
+        """The points the court was calibrated with, to reuse for another match filmed by the same camera."""
+        if not match.calibration:
+            raise HTTPException(404, "This match isn't calibrated")
+        return CalibrationIn(image_size=tuple(match.calibration["image_size"]), points=match.calibration["points"])
 
     @app.delete("/matches/{match_id}/calibration", status_code=204, dependencies=auth)
     def clear_calibration(match: Match = Depends(load_match), session: Session = session_dep) -> Response:
@@ -814,7 +821,7 @@ def import_video(settings: Settings, src: Path, title: str | None = None, mode: 
         except OSError:
             shutil.copy2(src, dest)
         match.video_received = size
-        _finish_upload(match, dest)
+        _finish_upload(match, dest, session)
         session.commit()
         session.refresh(match)
         session.expunge(match)
@@ -833,7 +840,7 @@ def _uploaded(match: Match) -> bool:
     return match.status not in ("created", "uploading")
 
 
-def _finish_upload(match: Match, path: Path) -> None:
+def _finish_upload(match: Match, path: Path, session: Session | None = None) -> None:
     from padel_engine.video import probe
 
     match.status = "uploaded"
@@ -842,6 +849,34 @@ def _finish_upload(match: Match, path: Path) -> None:
     except FileNotFoundError:
         match.status = "failed"
         match.error = "The uploaded file could not be opened as a video"
+        return
+    if session is not None:
+        _reuse_same_video(session, match)
+
+
+def _reuse_same_video(session: Session, match: Match) -> None:
+    """The same video uploaded again keeps the court calibration and the player names given before.
+
+    They are tied to the picture, so they fit a copy of the same file
+    exactly (same size and length). Without this, a second upload is
+    analysed without tracking until someone calibrates it again.
+    """
+    if not match.video_size or match.duration_s is None or match.calibration:
+        return
+    same = (
+        session.query(Match)
+        .filter(Match.id != match.id, Match.video_size == match.video_size, Match.calibration.isnot(None))
+        .order_by(Match.created_at.desc())
+        .all()
+    )
+    for other in same:
+        if other.duration_s is not None and abs(other.duration_s - match.duration_s) < 0.5:
+            match.calibration = other.calibration
+            if other.tags and not match.tags:
+                match.tags = [{**t, "applied": None, "player": None} for t in other.tags]  # not applied here yet
+            if other.player_names and not match.player_names:
+                match.player_names = dict(other.player_names)
+            return
 
 
 def _upload_status(match: Match) -> UploadStatus:

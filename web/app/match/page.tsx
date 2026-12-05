@@ -327,6 +327,13 @@ function MatchView() {
           )}
           {live && !relabelling && <LiveNote covered={live.covered_s} duration={live.duration_s} running={busy} />}
           {match.status === "failed" && <p className="error small">Analysis failed: {match.error}</p>}
+          {!busy && results && !results.tracking && (
+            <p className="small muted live-note">
+              {match.calibrated
+                ? "The court was calibrated after this analysis, so it has no court lines, players or stats yet. Analyse again to add them."
+                : "No court lines, players or stats: player tracking needs the court calibrated before you analyse. Calibrate the court, then analyse again."}
+            </p>
+          )}
         </section>
       )}
 
